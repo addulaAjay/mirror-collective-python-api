@@ -66,6 +66,32 @@ _DEFAULT_TESTER_IDS = frozenset(
 )
 
 
+# Echo Inbox pilot accounts, on top of the internal testers above.
+#
+# Stacey Finster, requested 2026-11-25. Three accounts across two addresses
+# (stacey.finster@healthyr.com, plus two under
+# stacey.finster@themirrorcollective.com from duplicate signups) — all listed
+# because whichever one she signs in with has to work.
+#
+# Deliberately NOT appended to _DEFAULT_TESTER_IDS: that list is shared with
+# Reflection Room, so adding her there would enable a second, unrelated
+# feature for her. Reflection Room is its own rollout decision.
+_ECHO_INBOX_PILOT_IDS = _DEFAULT_TESTER_IDS | frozenset(
+    {
+        "3458f438-b091-70e7-a9ee-e2d864d5f385",  # stacey.finster@healthyr.com
+        "7498a438-30b1-70d2-1c7e-c2254dad2b9b",  # stacey.finster@themirrorcollective.com (Apr)
+        "f4d824a8-e021-7035-1d12-85c410ef1c16",  # stacey.finster@themirrorcollective.com (May)
+    }
+)
+
+
+# Built-in allowlist per feature, used when neither env var is set. Features
+# absent here fall back to the shared internal-tester list.
+_FEATURE_DEFAULT_IDS = {
+    "ECHO_INBOX": _ECHO_INBOX_PILOT_IDS,
+}
+
+
 def _tester_ids(feature: str) -> FrozenSet[str]:
     """Allowlist for ``feature``, falling back to the shared list.
 
@@ -85,7 +111,9 @@ def _tester_ids(feature: str) -> FrozenSet[str]:
     if specific:
         return specific
     shared = _parse_ids(os.getenv("FEATURE_TESTER_IDS"))
-    return shared if shared else _DEFAULT_TESTER_IDS
+    if shared:
+        return shared
+    return _FEATURE_DEFAULT_IDS.get(feature, _DEFAULT_TESTER_IDS)
 
 
 # Global switch for the Echo Inbox — the in-app view of echoes sent to you.
@@ -128,7 +156,9 @@ def echo_inbox_enabled_for(user_id: Optional[str]) -> bool:
     web viewer (``GET /share/echo/{id}``) and needs no app. The inbox is a
     second channel, not the only one — so turning this off strands nobody.
 
-    There is no push notification for a received echo, so a user with the
-    inbox enabled has no in-app signal that something arrived.
+    A received echo does send a push (``EchoService.push_echo_received``),
+    so the inbox is not the only in-app signal — but that push depends on a
+    working SNS platform endpoint, and endpoint creation currently fails for
+    some devices (see sns_service.py).
     """
     return _enabled_for(user_id, ECHO_INBOX_ENABLED, _tester_ids("ECHO_INBOX"))
