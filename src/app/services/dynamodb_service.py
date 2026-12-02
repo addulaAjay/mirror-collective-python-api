@@ -78,6 +78,41 @@ def _reset_quiz_cache_for_tests() -> None:
     _QUIZ_CACHE_LOCK = None
 
 
+# Timestamps that indicate a row is the one actually in use, newest first wins.
+# Ordered by how directly each implies a live session.
+_ACTIVITY_FIELDS = (
+    "last_login_at",
+    "last_subscription_check",
+    "last_cognito_sync",
+    "updated_at",
+)
+
+
+def _rank_profile_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Order user rows sharing one email, most likely-live first.
+
+    One address can map to several rows: deleting a Cognito user leaves its
+    DynamoDB profile behind, and a later signup on the same address creates a
+    second row with a new sub. Cognito enforces one account per email, so only
+    one row is ever reachable by login — but the GSI returns them all, in no
+    meaningful order.
+
+    Ranks on activity rather than billing. Identity resolution should not
+    depend on whether someone is paying, and a lapsed subscriber is still the
+    right account. Rows with no timestamps at all sort last, so a malformed
+    row can never hijack an address.
+    """
+
+    def key(row: Dict[str, Any]) -> tuple:
+        latest = max(
+            (str(row.get(f) or "") for f in _ACTIVITY_FIELDS),
+            default="",
+        )
+        return (latest, str(row.get("created_at") or ""))
+
+    return sorted(items, key=key, reverse=True)
+
+
 class DynamoDBService:
     """
     Service for managing user profiles and activity in DynamoDB
@@ -442,9 +477,19 @@ class DynamoDBService:
                 ExpressionAttributeValues={":email": normalized_email},
             )
 
-            if response["Items"]:
-                return UserProfile.from_dynamodb_item(response["Items"][0])
-            return None
+            items = response.get("Items") or []
+            if not items:
+                return None
+            if len(items) > 1:
+                # Orphaned rows from deleted Cognito users look identical to
+                # live ones here. Resolving silently is how an echo spent
+                # months landing in an account nobody signs into.
+                logger.warning(
+                    f"Email {normalized_email} resolves to {len(items)} user "
+                    "rows; choosing the most recently active"
+                )
+            ranked = _rank_profile_rows(items)
+            return UserProfile.from_dynamodb_item(ranked[0])
 
         except ClientError as e:
             logger.error(f"DynamoDB error getting user by email: {e}")
