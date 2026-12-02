@@ -203,14 +203,12 @@ class UserService:
             # Delete from DynamoDB first
             await self.dynamodb_service.delete_user_profile(user_id)
 
-            # Then delete from Cognito
-            try:
-                # Note: This would need the user's access token or admin privileges
-                # await self.cognito_service.admin_delete_user(user_id)
-                logger.info(f"User profile deleted from DynamoDB: {user_id}")
-            except Exception as cognito_error:
-                logger.error(f"Failed to delete user from Cognito: {cognito_error}")
-                # Continue since DynamoDB deletion succeeded
+            # Cognito deletion is NOT done here — AuthController.delete_account
+            # removes the Cognito user before calling this, so doing it again
+            # would be a second, failing delete. The commented-out call that
+            # used to sit here, with an except block nothing could trigger,
+            # read as though this step were missing.
+            logger.info(f"User profile deleted from DynamoDB: {user_id}")
 
             return True
 
