@@ -121,7 +121,9 @@ class TestSharedTesterAllowlist:
         monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
         monkeypatch.delenv("ECHO_INBOX_TESTER_IDS", raising=False)
 
-        assert ff._tester_ids("ECHO_INBOX") == ff._DEFAULT_TESTER_IDS
+        assert ff._tester_ids("REFLECTION_ROOM") == ff._DEFAULT_TESTER_IDS
+        # Echo Inbox additionally carries its own pilot accounts.
+        assert ff._tester_ids("ECHO_INBOX") == ff._ECHO_INBOX_PILOT_IDS
 
     def test_an_empty_per_feature_list_falls_back_rather_than_locking_out(
         self, monkeypatch
@@ -187,3 +189,62 @@ class TestAllowlistLivesInCodeNotEnv:
             ff.reflection_room_enabled_for("84289458-e081-70f8-a76f-859cc488fdde")
             is False
         )
+
+
+class TestEchoInboxPilot:
+    """Echo Inbox pilot accounts, scoped to Echo Inbox only.
+
+    Requested 2026-11-25 for Stacey Finster, who has three accounts across two
+    addresses (stacey.finster@healthyr.com, and two under
+    stacey.finster@themirrorcollective.com from duplicate signups). All three
+    are listed because whichever one she signs in with has to work — the same
+    reason _DEFAULT_TESTER_IDS lists several per internal tester.
+
+    Scoped rather than appended to _DEFAULT_TESTER_IDS: that list is shared, so
+    adding her there would also hand her Reflection Room, which was not asked
+    for and is a separate rollout decision.
+    """
+
+    HEALTHYR = "3458f438-b091-70e7-a9ee-e2d864d5f385"
+    TMC_APR = "7498a438-30b1-70d2-1c7e-c2254dad2b9b"
+    TMC_MAY = "f4d824a8-e021-7035-1d12-85c410ef1c16"
+
+    def _all(self):
+        return (self.HEALTHYR, self.TMC_APR, self.TMC_MAY)
+
+    def test_each_pilot_account_sees_the_echo_inbox(self, monkeypatch):
+        monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
+        monkeypatch.delenv("ECHO_INBOX_TESTER_IDS", raising=False)
+
+        for uid in self._all():
+            assert ff.echo_inbox_enabled_for(uid) is True, uid
+
+    def test_pilot_accounts_do_not_get_reflection_room(self, monkeypatch):
+        # The whole point of scoping: Echo Inbox only.
+        monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
+        monkeypatch.delenv("REFLECTION_ROOM_TESTER_IDS", raising=False)
+
+        for uid in self._all():
+            assert ff.reflection_room_enabled_for(uid) is False, uid
+
+    def test_internal_testers_still_see_the_echo_inbox(self, monkeypatch):
+        # The pilot list extends the built-in one, it does not replace it.
+        monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
+        monkeypatch.delenv("ECHO_INBOX_TESTER_IDS", raising=False)
+
+        for uid in ff._DEFAULT_TESTER_IDS:
+            assert ff.echo_inbox_enabled_for(uid) is True, uid
+
+    def test_an_unrelated_user_still_does_not(self, monkeypatch):
+        monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
+        monkeypatch.delenv("ECHO_INBOX_TESTER_IDS", raising=False)
+
+        assert ff.echo_inbox_enabled_for("someone-else") is False
+
+    def test_an_env_override_still_wins_outright(self, monkeypatch):
+        # An explicit ECHO_INBOX_TESTER_IDS must remain authoritative, so the
+        # pilot list can be revoked from the console without a deploy.
+        monkeypatch.setenv("ECHO_INBOX_TESTER_IDS", "only-this-one")
+
+        assert ff.echo_inbox_enabled_for(self.HEALTHYR) is False
+        assert ff.echo_inbox_enabled_for("only-this-one") is True
