@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import warnings
 from typing import Any, Dict, Optional
 
@@ -27,6 +28,22 @@ def _warn_sync_sns_call(method_name: str) -> None:
         DeprecationWarning,
         stacklevel=3,
     )
+
+
+# SNS rejects re-registration of a device whose endpoint already exists with
+# different attributes, and puts the existing ARN in the message. iOS disables
+# an endpoint after repeated delivery failures, so this is the ordinary
+# lifecycle of any device that was offline or uninstalled for a while — not an
+# error condition. The ARN lets us recover it instead of stranding the device.
+_EXISTING_ENDPOINT_RE = re.compile(
+    r"Endpoint (arn:aws:sns:[^\s]+) already exists with the same Token"
+)
+
+
+def _existing_endpoint_arn(error: Exception) -> Optional[str]:
+    """The ARN SNS names in an "already exists" error, if this is one."""
+    match = _EXISTING_ENDPOINT_RE.search(str(error))
+    return match.group(1) if match else None
 
 
 class SNSService:
@@ -87,8 +104,54 @@ class SNSService:
             logger.info(f"Created SNS endpoint: {endpoint_arn} for user {user_id}")
             return endpoint_arn
         except Exception as e:
-            logger.error(f"Failed to create SNS endpoint for user {user_id}: {e}")
-            raise
+            existing_arn = _existing_endpoint_arn(e)
+            if existing_arn is None:
+                logger.error(f"Failed to create SNS endpoint for user {user_id}: {e}")
+                raise
+            # Recoverable: the endpoint exists, SNS just will not recreate it.
+            # Re-enable it and refresh the token so pushes resume. Previously
+            # this re-raised, which left the device permanently unreachable.
+            logger.info(
+                f"SNS endpoint already exists for user {user_id}; "
+                f"reusing {existing_arn}"
+            )
+            self._revive_endpoint(existing_arn, token, user_id)
+            return existing_arn
+
+    def _revive_endpoint(self, endpoint_arn: str, token: str, user_id: str) -> None:
+        """Re-enable an existing endpoint and point it at the current token.
+
+        Writes only when something actually differs, so a healthy device does
+        not incur an SNS write on every app launch. A failure to read the
+        attributes is non-fatal: the ARN is still valid and usable, and
+        raising here would recreate the very lockout this exists to fix.
+        """
+        try:
+            attributes = self.sns.get_endpoint_attributes(EndpointArn=endpoint_arn).get(
+                "Attributes", {}
+            )
+        except Exception as e:  # noqa: BLE001 — see docstring
+            logger.warning(
+                f"Could not read attributes for {endpoint_arn} ({e}); " "using it as-is"
+            )
+            return
+
+        enabled = str(attributes.get("Enabled", "")).lower() == "true"
+        if enabled and attributes.get("Token") == token:
+            return
+
+        try:
+            self.sns.set_endpoint_attributes(
+                EndpointArn=endpoint_arn,
+                Attributes={
+                    "Enabled": "true",
+                    "Token": token,
+                    "CustomUserData": user_id,
+                },
+            )
+            logger.info(f"Revived SNS endpoint {endpoint_arn} for user {user_id}")
+        except Exception as e:  # noqa: BLE001 — see docstring
+            logger.warning(f"Could not revive {endpoint_arn} ({e}); using it as-is")
 
     def subscribe_to_topic(self, endpoint_arn: str) -> str:
         """Subscribes an endpoint to the main SNS topic."""
