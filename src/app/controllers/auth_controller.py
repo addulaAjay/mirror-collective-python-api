@@ -378,17 +378,27 @@ class AuthController:
                 message="Unable to identify account for deletion. Please try again.",
             )
 
-        try:
-            await self.cognito_service.admin_delete_user(user_email)
-            logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
+        # Cognito first: removing the login is what the user is actually
+        # asking for. If this fails nothing has been destroyed, so the error
+        # propagates and the account is left intact.
+        await self.cognito_service.admin_delete_user(user_email)
+        logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
 
-            # Then delete from DynamoDB
+        # The profile second. By this point access is already gone, so a
+        # failure here must NOT be reported as a failed deletion — the user
+        # cannot log in to retry, and the old behaviour invited them to try
+        # anyway while the row survived indefinitely. Production accumulated
+        # 25 such orphans, and get_user_by_email could resolve a live address
+        # to one of them (see _rank_profile_rows).
+        try:
             await self.user_service.delete_user_account(user_id)
             logger.info(f"Deleted user profile from DynamoDB: {user_id}")
-
         except Exception as e:
-            logger.error(f"Error during account deletion: {e}")
-            # Re-raise to ensure the client knows deletion failed
-            raise
+            logger.error(
+                f"Orphaned user profile: Cognito user for {mask_email(user_email)} "
+                f"was deleted but its DynamoDB row user_id={user_id} was not "
+                f"({e}). The account is inaccessible as intended; the row needs "
+                "removing out of band."
+            )
 
         return GeneralApiResponse(success=True, message="Account deleted successfully")
