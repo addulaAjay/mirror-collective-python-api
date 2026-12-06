@@ -273,6 +273,13 @@ provider:
             - cognito-idp:AdminGetUser
             - cognito-idp:AdminInitiateAuth
             - cognito-idp:AdminDeleteUser
+            # Logout (admin_user_global_sign_out) and soft delete
+            # (admin_disable_user + admin_update_user_attributes) were never
+            # granted; logout swallowed the AccessDenied, so tokens were not
+            # revoked. tests/test_cognito_iam_coverage.py keeps this complete.
+            - cognito-idp:AdminUserGlobalSignOut
+            - cognito-idp:AdminDisableUser
+            - cognito-idp:AdminUpdateUserAttributes
             - cognito-idp:DescribeUserPool
             - cognito-idp:DescribeUserPoolClient
             - cognito-idp:SignUp
