@@ -4,8 +4,8 @@ Two isolated AWS environments, one Serverless service (`mirror-collective-python
 
 | Env | Serverless stage | Deploy trigger | Cognito pool | API URL |
 |-----|------------------|----------------|--------------|---------|
-| **staging** | `staging` | push to `develop` | staging pool (`STAGING_COGNITO_*`) | `<staging-id>.execute-api.us-east-1.amazonaws.com` |
-| **production** | `production-v2` | push to `main` | prod pool (`PROD_COGNITO_*`) | `https://ct3onxgeol.execute-api.us-east-1.amazonaws.com` |
+| **staging** | `staging` | push to `main` (runs alongside prod for now) | staging pool (`STAGING_COGNITO_*`) | `<staging-id>.execute-api.us-east-1.amazonaws.com` |
+| **production** | `production-v2` | push to `main`, after approval on the `production` GitHub Environment | prod pool (`PROD_COGNITO_*`) | `https://ct3onxgeol.execute-api.us-east-1.amazonaws.com` |
 
 Everything except Cognito/SES is created per-stage by CloudFormation (tables, buckets, IAM roles are suffixed with the stage name), so the two environments share **no** DynamoDB tables, S3 buckets, or SNS platform apps. Cognito user pools are external and separate per env.
 
@@ -14,29 +14,21 @@ Everything except Cognito/SES is created per-stage by CloudFormation (tables, bu
 ## Day-to-day release flow
 
 ```
-work on a feature branch
-      │  PR → merged to
-      ▼
-   develop  ──(CI auto)──►  deploy to STAGING
-      │                         │
-      │                    validate on staging (smoke tests below)
-      │
-      ├─ merge develop → main
-      ▼
-   main  ──(CI auto)──►  deploy to PRODUCTION (stage production-v2)
+feature branch ──PR──► main ──(CI: test, build once)──┬──► deploy STAGING   (automatic)
+                                                     └──► deploy PRODUCTION (waits for approval
+                                                                             in the Actions UI)
 ```
 
-Merge to `main` only after the change has been validated on staging (i.e. it has
-been deployed via `develop` and smoke-tested).
+`develop` is retired: it let staging drift 92 commits behind `main`.
 
-### Cutting a production release
+**Transitional (2026-12-06):** staging and production deploy in parallel.
+The staging stack is being recreated (see `TESTFLIGHT_ENVIRONMENT_PLAN.md` in the
+workspace). Once it is green, production will also require a successful staging
+deploy (`needs: [build, deploy-staging]`).
 
-```bash
-# open a PR from develop → main and merge it, or:
-git checkout main && git pull
-git merge --ff-only develop
-git push origin main       # triggers the production deploy
-```
+**Approval gate:** add yourself as a required reviewer under
+Settings → Environments → `production`. Until a reviewer is set, prod deploys
+run unattended as before.
 
 ### Rollback
 
