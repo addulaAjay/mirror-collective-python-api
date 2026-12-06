@@ -195,9 +195,11 @@ class TestSessionReuse:
         second = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL).json()
         assert first["data"]["session_id"] == second["data"]["session_id"]
 
-    def test_different_answers_within_active_session_reuses_session_id_with_new_motif(
+    def test_retake_with_different_answers_starts_a_new_session(
         self, client: TestClient, repos
     ):
+        """Handoff V1.1 §8: each successful assignment starts its own 24h window
+        (Recalibrate). The previous session row is left as it was."""
         import asyncio
 
         first = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL).json()
@@ -208,13 +210,15 @@ class TestSessionReuse:
             "answers": {"q1": "numb", "q2": "peace", "q3": "mirror", "q4": "presence"}
         }
         second = client.post("/api/reflection/quiz", json=second_payload).json()
-        assert second["data"]["session_id"] == first_id  # reused
+        assert second["data"]["session_id"] != first_id
+        assert second["data"]["motif_session"]["id"] == second["data"]["session_id"]
         assert second["data"]["motif"]["motif_id"] == "mirror"
 
-        # Confirm the session row was updated (motif rewritten).
-        latest = asyncio.run(repos["sessions"].get(first_id))
+        latest = asyncio.run(repos["sessions"].get_latest_for_user("test-user-123"))
         assert latest is not None
-        assert latest.motif_id == "mirror"
+        assert latest.session_id == second["data"]["session_id"]
+        previous = asyncio.run(repos["sessions"].get(first_id))
+        assert previous is not None and previous.motif_id == "spiral"
 
     def test_session_after_midnight_creates_new_session(
         self, client: TestClient, repos, monkeypatch: pytest.MonkeyPatch
@@ -234,6 +238,87 @@ class TestSessionReuse:
         # Re-submit — should create a brand-new session row.
         second = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL).json()
         assert second["data"]["session_id"] != first_id
+
+
+# ============================================================
+# POST /reflection/quiz — rr-1.1 motif_session (handoff V1.1 §8–9)
+# ============================================================
+
+
+def _quiz(q1: str, q2: str, q3: str, q4: str) -> Dict[str, Any]:
+    return {"answers": {"q1": q1, "q2": q2, "q3": q3, "q4": q4}}
+
+
+class TestMotifSessionV11:
+    def test_returns_motif_session_with_24h_window(self, client: TestClient):
+        data = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL).json()["data"]
+        ms = data["motif_session"]
+        assert set(ms) == {
+            "id",
+            "motif_id",
+            "motif_name",
+            "why_text",
+            "assigned_at",
+            "expires_at",
+        }
+        assert ms["id"] == data["session_id"]
+        assert ms["motif_id"] == "spiral"
+        assert ms["motif_name"] == "Spiral"
+        assert ms["why_text"]
+        span = session_lifecycle.parse_iso(
+            ms["expires_at"]
+        ) - session_lifecycle.parse_iso(ms["assigned_at"])
+        assert span == timedelta(hours=24)
+        assert data["icon"] == "spiral"
+        assert data["scores"] and all(
+            isinstance(v, int) for v in data["scores"].values()
+        )
+
+    @pytest.mark.parametrize(
+        "body, legacy, current",
+        [
+            (
+                _quiz("hopeful", "inspiration", "burst", "insight"),
+                "radiant_burst",
+                "burst",
+            ),
+            (_quiz("heavy", "healing", "tear", "gentle"), "water_drop", "tear"),
+            (_quiz("grounded", "clarity", "brick", "direct"), "brick_stack", "brick"),
+        ],
+    )
+    def test_accepts_handoff_ids_and_returns_them(
+        self, client: TestClient, body: Dict[str, Any], legacy: str, current: str
+    ):
+        response = client.post("/api/reflection/quiz", json=body)
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["motif_session"]["motif_id"] == current
+        assert data["icon"] == current
+        # The V1 block keeps the legacy id for app builds that still read it.
+        assert data["motif"]["motif_id"] == legacy
+
+    def test_legacy_q3_ids_still_accepted(self, client: TestClient):
+        body = _quiz("hopeful", "inspiration", "radiant_burst", "insight")
+        data = client.post("/api/reflection/quiz", json=body).json()["data"]
+        assert data["motif_session"]["motif_id"] == "burst"
+
+    def test_reuse_keeps_the_original_window(self, client: TestClient):
+        first = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL).json()[
+            "data"
+        ]
+        second = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL).json()[
+            "data"
+        ]
+        assert second["motif_session"] == first["motif_session"]
+
+    def test_ties_are_broken_without_asking(self, client: TestClient):
+        """These answers tie flow and reflection (one of 51 tying sets). V1
+        offered a chooser; V1.1 picks deterministically (alphabetical → flow)."""
+        body = _quiz("curious", "stillness", "blocks", "presence")
+        data = client.post("/api/reflection/quiz", json=body).json()["data"]
+        assert data["motif"]["override_allowed"] is False
+        assert data.get("tied_motifs") is None
+        assert data["motif_session"]["motif_id"] == "waves"  # flow → Waves
 
 
 # ============================================================

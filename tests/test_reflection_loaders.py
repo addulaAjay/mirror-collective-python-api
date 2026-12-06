@@ -63,7 +63,8 @@ class TestQuizRulesLoader:
     def test_tie_break_use_q3_true(self):
         rules = load_quiz_rules()
         assert rules.tie_break.use_q3 is True
-        assert rules.tie_break.allow_user_override is True
+        # Handoff V1.1 §8: ties are broken automatically, no manual override.
+        assert rules.tie_break.allow_user_override is False
 
     def test_q3_has_11_answers(self):
         # The 11 Q3 symbols correspond 1:1 to the 11 motif tags.

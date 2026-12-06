@@ -40,6 +40,9 @@ COPY_TABLES: Tuple[TableSpec, ...] = (
     TableSpec("DYNAMODB_GUARDIANS_TABLE", "user-guardians-index"),
     TableSpec("DYNAMODB_REFLECTION_SESSIONS_TABLE", "user_id-created_at-index"),
     TableSpec("DYNAMODB_ECHO_LOOP_STATE_TABLE"),
+    # Pattern readings from the user's own chat (Reflection Room V1.1); they
+    # belong with the chat history copied above.
+    TableSpec("DYNAMODB_PATTERN_OBSERVATIONS_TABLE"),
     TableSpec("DYNAMODB_PRACTICE_COMPLETIONS_TABLE"),
     TableSpec("DYNAMODB_USER_PERSONALIZATION_TABLE"),
     TableSpec("DYNAMODB_LIFE_ANCHORS_TABLE"),

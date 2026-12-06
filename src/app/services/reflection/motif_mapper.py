@@ -72,3 +72,27 @@ def build_payload_from_session(
         explanation=explanation,
         override_allowed=override_allowed,
     )
+
+
+# ------------------------------------------------------------------
+# Handoff V1.1 motif ids
+# ------------------------------------------------------------------
+# The mapping file and stored sessions keep the V1 ids so app builds that read
+# the V1 ``motif`` block are unaffected. The rr-1.1 ``motif_session`` speaks the
+# handoff ids. Only three differ.
+_V1_TO_HANDOFF: Dict[str, str] = {
+    "radiant_burst": "burst",
+    "water_drop": "tear",
+    "brick_stack": "brick",
+}
+_HANDOFF_TO_V1: Dict[str, str] = {v: k for k, v in _V1_TO_HANDOFF.items()}
+
+
+def to_handoff_motif_id(v1_motif_id: str) -> str:
+    """V1 motif id → handoff V1.1 id (identity for the other eight)."""
+    return _V1_TO_HANDOFF.get(v1_motif_id, v1_motif_id)
+
+
+def to_v1_motif_id(motif_id: str) -> str:
+    """Handoff V1.1 id → V1 id used by the quiz rules and mapping file."""
+    return _HANDOFF_TO_V1.get(motif_id, motif_id)

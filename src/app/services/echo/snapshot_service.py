@@ -165,7 +165,7 @@ async def _resolve_session(
     """Resolve a session and require it to be active.
 
     Expired sessions are treated as "no active session" — the caller's last
-    quiz aged past midnight in their timezone. The FE should render the
+    quiz is more than 24h old. The FE should render the
     take-the-quiz affordance instead of stale data.
     """
     if session_id:

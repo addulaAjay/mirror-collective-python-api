@@ -5,7 +5,6 @@ Public methods:
   * ``get(session_id)`` — fetch by primary key
   * ``get_latest_for_user(user_id)`` — most recent session via GSI
   * ``update_room_skin(session_id, room_skin_override)`` — for PUT /me/reflection/room
-  * ``update_motif_and_quiz(...)`` — for "different answers within active session" overwrite
 """
 
 from __future__ import annotations
@@ -106,33 +105,5 @@ class ReflectionSessionRepo(_RepoBase):
         if existing is None:
             return None
         existing.room_skin_override = room_skin_override
-        existing.updated_at = _utcnow_iso()
-        return await self.put(existing)
-
-    async def update_motif_and_quiz(
-        self,
-        session_id: str,
-        motif_id: str,
-        motif_name: str,
-        room_skin: str,
-        motif_payload: Dict[str, Any],
-        quiz_answers: Dict[str, str],
-        scores: Dict[str, int],
-    ) -> Optional[ReflectionSession]:
-        """Overwrite quiz/motif fields on an existing session.
-
-        Used when the user retakes the quiz with different answers within the
-        same active session (spec §6.1 + §8.3 reseeding rules).
-        """
-        existing = await self.get(session_id)
-        if existing is None:
-            return None
-        existing.motif_id = motif_id
-        existing.motif_name = motif_name
-        existing.room_skin = room_skin
-        existing.motif_payload = motif_payload
-        existing.quiz_answers = quiz_answers
-        existing.scores = scores
-        existing.room_skin_override = None  # new motif clears any override
         existing.updated_at = _utcnow_iso()
         return await self.put(existing)

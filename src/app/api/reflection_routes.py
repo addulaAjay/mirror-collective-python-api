@@ -34,6 +34,8 @@ from ..services.reflection.motif_mapper import (
     MotifPayload,
     build_motif_payload,
     build_payload_from_session,
+    to_handoff_motif_id,
+    to_v1_motif_id,
 )
 from ..services.reflection.quiz_rules_loader import load_quiz_rules
 from ..services.reflection.quiz_scorer import score_quiz
@@ -64,6 +66,11 @@ Q3Answer = Literal[
     "water_drop",
     "brick_stack",
     "sprout",
+    # Handoff V1.1 ids for the three that were renamed (normalised to V1 ids
+    # before scoring, so both spellings score the same).
+    "burst",
+    "tear",
+    "brick",
 ]
 Q4Answer = Literal["soothing", "gentle", "insight", "direct", "presence"]
 
@@ -81,8 +88,24 @@ class QuizRequest(BaseModel):
     user_override_tag: Optional[str] = None  # tie-break override (spec §7 step 14)
 
 
+class MotifSessionV11(BaseModel):
+    """rr-1.1 motif session (handoff V1.1 §8). ``motif_id`` uses handoff ids."""
+
+    id: str
+    motif_id: str
+    motif_name: str
+    why_text: str
+    assigned_at: str
+    expires_at: str
+
+
 class QuizResponseData(BaseModel):
     session_id: str = Field(..., description="UUIDv4 for the new or reused session")
+    # rr-1.1 (handoff V1.1 §8–9). ``motif`` / ``tied_motifs`` below are the V1
+    # block, kept for app builds that still read it.
+    motif_session: MotifSessionV11
+    icon: str
+    scores: Dict[str, int]
     motif: MotifPayload
     tied_motifs: Optional[List[MotifPayload]] = Field(
         default=None,
@@ -134,7 +157,38 @@ _QUIZ_ROUTE_ID = "submit_quiz"
 
 
 def _quiz_answers_dict(answers: QuizAnswers) -> Dict[str, str]:
-    return {"q1": answers.q1, "q2": answers.q2, "q3": answers.q3, "q4": answers.q4}
+    """Answers as scored and stored: q3 always in its V1 spelling."""
+    return {
+        "q1": answers.q1,
+        "q2": answers.q2,
+        "q3": to_v1_motif_id(answers.q3),
+        "q4": answers.q4,
+    }
+
+
+def _quiz_data(
+    session: ReflectionSession,
+    motif: MotifPayload,
+    tied_motifs: Optional[List[MotifPayload]] = None,
+) -> QuizResponseData:
+    """Response data for a stored session: the rr-1.1 motif_session plus the V1
+    block. ``assigned_at`` is the session's creation time."""
+    handoff_id = to_handoff_motif_id(session.motif_id)
+    return QuizResponseData(
+        session_id=session.session_id,
+        motif_session=MotifSessionV11(
+            id=session.session_id,
+            motif_id=handoff_id,
+            motif_name=session.motif_name,
+            why_text=motif.why_text,
+            assigned_at=session.created_at,
+            expires_at=session.expires_at,
+        ),
+        icon=handoff_id,
+        scores=dict(session.scores),
+        motif=motif,
+        tied_motifs=tied_motifs,
+    )
 
 
 async def _seed_loops_for_session(
@@ -190,9 +244,8 @@ def _build_tied_payloads(
     status_code=200,
     summary="Score the Reflection Quiz, assign motif, seed loop state",
     description=(
-        "Spec §6.1. Same answers within an active session reuse the existing "
-        "session; different answers overwrite the session in place; expired "
-        "sessions create a new one. Sets initial loop state via the seeder "
+        "Handoff V1.1 §8. Same answers within an active session reuse it; "
+        "different answers or an expired session start a new 24h session. Sets initial loop state via the seeder "
         "(spec §8.3). Idempotency: clients MAY send an ``Idempotency-Key`` "
         "header so a retried submission returns the original response verbatim "
         "without re-seeding loop state (dedup on top of the same-answers reuse "
@@ -210,10 +263,11 @@ async def submit_quiz(
 ):
     """Score quiz, resolve motif, seed/refresh loop state.
 
-    Spec §6.1 reuse rules:
-      * No active session → create new (full seed).
+    Session rules (handoff V1.1 §8):
+      * No active session → new session, 24h window (full seed).
       * Active session + same answers + same motif → reuse (no reseed).
-      * Active session + different answers → overwrite same session_id (full reseed).
+      * Active session + different answers → new session, new 24h window
+        (full reseed). The previous row is left as it was.
 
     Idempotency: when the client sends an ``Idempotency-Key`` header, the first
     submission's response is cached under ``(user_id, submit_quiz, key)``. A
@@ -274,7 +328,8 @@ async def submit_quiz(
     now = session_lifecycle.now_utc()
 
     if latest is not None and session_lifecycle.is_active(latest, now):
-        # Active session exists. Reuse only if both answers AND chosen motif match.
+        # Active session + same answers + same motif → reuse it; its 24h window
+        # does not move (handoff V1.1 §8).
         same_answers = latest.quiz_answers == answers_dict
         same_motif = latest.motif_id == motif_payload.motif_id
         if same_answers and same_motif:
@@ -286,42 +341,13 @@ async def submit_quiz(
                     (latest.motif_payload or {}).get("override_allowed", False)
                 ),
             )
-            data = QuizResponseData(
-                session_id=latest.session_id,
-                motif=response_payload,
-                tied_motifs=None,
-            )
+            data = _quiz_data(latest, response_payload)
             return await _finalize(
                 data, scoring.tied_tags, scoring.scores, scoring.explanation
             )
 
-        # Different answers (or different override) → overwrite same session_id.
-        await sessions.update_motif_and_quiz(
-            session_id=latest.session_id,
-            motif_id=motif_payload.motif_id,
-            motif_name=motif_payload.motif_name,
-            room_skin=motif_payload.room_skin,
-            motif_payload=motif_payload.model_dump(),
-            quiz_answers=answers_dict,
-            scores=scoring.scores,
-        )
-        await _seed_loops_for_session(user_id, answers_dict, loop_states)
-        data = QuizResponseData(
-            session_id=latest.session_id,
-            motif=motif_payload,
-            tied_motifs=(
-                _build_tied_payloads(
-                    scoring.tied_tags, scoring.scores, scoring.explanation
-                )
-                if scoring.override_allowed
-                else None
-            ),
-        )
-        return await _finalize(
-            data, scoring.tied_tags, scoring.scores, scoring.explanation
-        )
-
-    # --- Brand-new session ---
+    # No active session, or a retake with different answers (Recalibrate): a new
+    # assignment with its own 24h window. A previous session row is left as is.
     user_tz = session_lifecycle.resolve_user_tz(x_user_timezone)
     created_at, expires_at, ttl = session_lifecycle.compute_session_window(user_tz, now)
     session = ReflectionSession(
@@ -341,9 +367,9 @@ async def submit_quiz(
     await sessions.put(session)
     await _seed_loops_for_session(user_id, answers_dict, loop_states)
 
-    data = QuizResponseData(
-        session_id=session.session_id,
-        motif=motif_payload,
+    data = _quiz_data(
+        session,
+        motif_payload,
         tied_motifs=(
             _build_tied_payloads(scoring.tied_tags, scoring.scores, scoring.explanation)
             if scoring.override_allowed

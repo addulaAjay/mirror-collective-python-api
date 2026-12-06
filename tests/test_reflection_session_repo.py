@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta, timezone
+from typing import Any, Dict
 
 import pytest
 
@@ -41,7 +42,7 @@ def repo(
 
 
 def _make_session(**overrides) -> ReflectionSession:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id="u1",
         motif_id="spiral",
         motif_name="Spiral",
@@ -118,32 +119,3 @@ class TestUpdateRoomSkin:
     async def test_returns_none_for_unknown_session(self, repo: ReflectionSessionRepo):
         result = await repo.update_room_skin("does-not-exist", "Anything")
         assert result is None
-
-
-class TestUpdateMotifAndQuiz:
-    async def test_overwrites_motif_and_clears_override(
-        self, repo: ReflectionSessionRepo
-    ):
-        session = _make_session(room_skin_override="Mirror Room")
-        await repo.put(session)
-
-        updated = await repo.update_motif_and_quiz(
-            session_id=session.session_id,
-            motif_id="compass",
-            motif_name="Compass",
-            room_skin="Compass Room",
-            motif_payload={"tone_tag": "Direction / Choice"},
-            quiz_answers={
-                "q1": "scattered",
-                "q2": "clarity",
-                "q3": "compass",
-                "q4": "direct",
-            },
-            scores={"direction": 4, "clarity": 3},
-        )
-        assert updated is not None
-        assert updated.motif_id == "compass"
-        assert updated.motif_name == "Compass"
-        assert updated.room_skin == "Compass Room"
-        assert updated.room_skin_override is None  # cleared on retake
-        assert updated.scores == {"direction": 4, "clarity": 3}
