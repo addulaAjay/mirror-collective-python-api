@@ -4,13 +4,14 @@ Storage quota service for Echo Vault storage management
 
 import asyncio
 import logging
-import os
 from decimal import Decimal
 from functools import lru_cache
 from typing import Dict
 
 import boto3
 from botocore.config import Config
+
+from src.app.core.resource_names import resource_name
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class StorageQuotaService:
                 retries={"max_attempts": 5, "mode": "adaptive"},
             ),
         )
-        self.bucket_name = os.getenv("ECHO_MEDIA_BUCKET", "echo-vault-storage-dev")
+        self.bucket_name = resource_name("ECHO_MEDIA_BUCKET", "echo-vault-storage-dev")
 
     async def calculate_user_storage_usage(self, user_id: str) -> float:
         """

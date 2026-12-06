@@ -280,3 +280,15 @@ docker rm dynamodb-local
 ```
 
 You're now ready to develop locally with full DynamoDB integration! 🎉
+
+## Table and bucket names
+
+Names are resolved by `src/app/core/resource_names.py`, in this order:
+
+1. its own env var (e.g. `DYNAMODB_USERS_TABLE`), if set
+2. `SERVICE_NAME` + `STAGE`, which produce the **deployed** stage's names
+3. the local default in the calling code (DynamoDB Local / moto)
+
+Don't export `SERVICE_NAME` and `STAGE` in a local shell unless you mean to
+point at a real stage's tables. With both set and no per-name override, a
+local run reads and writes that stage's data.

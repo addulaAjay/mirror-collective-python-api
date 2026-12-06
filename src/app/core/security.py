@@ -29,7 +29,14 @@ def _is_dev_environment() -> bool:
     deployed stack would grant `mock-user-123` to any tokenless request.
     The rest of the codebase already uses ENVIRONMENT (see logging_config.py,
     echo_v1_routes.py); this aligns security.py with that convention.
+
+    Never true inside a deployed Lambda, whatever ENVIRONMENT says: the
+    runtime always sets AWS_LAMBDA_FUNCTION_NAME, and staging and production
+    share one AWS account and one template, so a single mis-set variable
+    must not be able to open every authenticated route.
     """
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        return False
     return os.getenv("ENVIRONMENT", "").lower() in {"development", "test"}
 
 

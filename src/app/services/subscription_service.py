@@ -5,9 +5,10 @@ Subscription service for managing IAP lifecycle
 import base64
 import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+
+from src.app.core.resource_names import resource_name
 
 from ..core.exceptions import InternalServerError
 from ..models.subscription import (
@@ -99,10 +100,10 @@ class SubscriptionService:
         self.dynamodb_service = dynamodb_service
         self.receipt_validator = ReceiptValidator()
         self.quota_service = get_storage_quota_service()
-        self.subscriptions_table = os.getenv(
+        self.subscriptions_table = resource_name(
             "DYNAMODB_SUBSCRIPTIONS_TABLE", "subscriptions"
         )
-        self.subscription_events_table = os.getenv(
+        self.subscription_events_table = resource_name(
             "DYNAMODB_SUBSCRIPTION_EVENTS_TABLE", "subscription_events"
         )
 

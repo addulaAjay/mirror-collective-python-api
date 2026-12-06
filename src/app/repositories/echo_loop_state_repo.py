@@ -11,10 +11,11 @@ Public methods:
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, List, Optional
 
 from botocore.exceptions import ClientError
+
+from src.app.core.resource_names import resource_name
 
 from ..core.exceptions import InternalServerError
 from ..models.echo_loop_state import EchoLoopState
@@ -29,7 +30,7 @@ class EchoLoopStateRepo(_RepoBase):
 
     def __init__(self, session: Optional[Any] = None):
         super().__init__(session=session)
-        self.table_name = os.getenv(
+        self.table_name = resource_name(
             "DYNAMODB_ECHO_LOOP_STATE_TABLE",
             "mc_echo_loop_state-development",
         )

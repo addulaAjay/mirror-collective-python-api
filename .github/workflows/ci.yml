@@ -210,6 +210,20 @@ jobs:
         COGNITO_USER_POOL_ID: ${{ secrets.STAGING_COGNITO_USER_POOL_ID }}
         COGNITO_CLIENT_ID: ${{ secrets.STAGING_COGNITO_CLIENT_ID }}
 
+    # Fail fast on missing inputs. IAM is scoped to userpool/<this id>, so an
+    # empty pool id would deploy a Lambda that can't reach Cognito at all.
+    - name: Check required deploy inputs
+      run: |
+        missing=""
+        for v in COGNITO_USER_POOL_ID COGNITO_CLIENT_ID SHARE_TOKEN_SECRET; do
+          [ -n "${!v}" ] || missing="$missing $v"
+        done
+        if [ -n "$missing" ]; then echo "::error::Missing for staging:$missing"; exit 1; fi
+      env:
+        COGNITO_USER_POOL_ID: ${{ secrets.STAGING_COGNITO_USER_POOL_ID }}
+        COGNITO_CLIENT_ID: ${{ secrets.STAGING_COGNITO_CLIENT_ID }}
+        SHARE_TOKEN_SECRET: ${{ secrets.STAGING_SHARE_TOKEN_SECRET }}
+
     - name: Deploy to staging
       run: |
         cd build
@@ -318,6 +332,20 @@ jobs:
         # must be present here too, not just in the deploy step.
         COGNITO_USER_POOL_ID: ${{ secrets.PROD_COGNITO_USER_POOL_ID }}
         COGNITO_CLIENT_ID: ${{ secrets.PROD_COGNITO_CLIENT_ID }}
+
+    # Fail fast on missing inputs. IAM is scoped to userpool/<this id>, so an
+    # empty pool id would deploy a Lambda that can't reach Cognito at all.
+    - name: Check required deploy inputs
+      run: |
+        missing=""
+        for v in COGNITO_USER_POOL_ID COGNITO_CLIENT_ID SHARE_TOKEN_SECRET; do
+          [ -n "${!v}" ] || missing="$missing $v"
+        done
+        if [ -n "$missing" ]; then echo "::error::Missing for production:$missing"; exit 1; fi
+      env:
+        COGNITO_USER_POOL_ID: ${{ secrets.PROD_COGNITO_USER_POOL_ID }}
+        COGNITO_CLIENT_ID: ${{ secrets.PROD_COGNITO_CLIENT_ID }}
+        SHARE_TOKEN_SECRET: ${{ secrets.PROD_SHARE_TOKEN_SECRET }}
 
     - name: Deploy to production
       run: |

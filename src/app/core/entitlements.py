@@ -18,6 +18,8 @@ from typing import Any, Dict, Iterable, Optional, Union
 
 from fastapi import Depends, HTTPException, Request
 
+from src.app.core.resource_names import resource_name
+
 from ..services.dynamodb_service import get_dynamodb_service
 from ..services.storage_quota_service import get_storage_quota_service
 from .security import get_current_user
@@ -32,7 +34,7 @@ _ENTITLED_TIERS = frozenset({"trial", "core", "core_plus"})
 # just the tier). "trial" is handled separately via trial_expires_at.
 _PAID_TIERS = frozenset({"core", "core_plus"})
 
-_SUBSCRIPTIONS_TABLE = os.getenv("DYNAMODB_SUBSCRIPTIONS_TABLE", "subscriptions")
+_SUBSCRIPTIONS_TABLE = resource_name("DYNAMODB_SUBSCRIPTIONS_TABLE", "subscriptions")
 
 # Non-mutating methods stay open so users keep read access to an existing vault.
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})

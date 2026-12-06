@@ -11,11 +11,12 @@ Public methods:
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from botocore.exceptions import ClientError
+
+from src.app.core.resource_names import resource_name
 
 from ..core.exceptions import InternalServerError
 from ..models.user_personalization import UserPersonalization
@@ -34,7 +35,7 @@ class UserPersonalizationRepo(_RepoBase):
 
     def __init__(self, session: Optional[Any] = None):
         super().__init__(session=session)
-        self.table_name = os.getenv(
+        self.table_name = resource_name(
             "DYNAMODB_USER_PERSONALIZATION_TABLE",
             "mc_user_personalization-development",
         )
