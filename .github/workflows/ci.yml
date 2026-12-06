@@ -219,7 +219,15 @@ jobs:
           [ -n "${!v}" ] || missing="$missing $v"
         done
         if [ -n "$missing" ]; then echo "::error::Missing for staging:$missing"; exit 1; fi
+        # Staging must never run against the production user pool. Until
+        # 2026-12-06 the STAGING_COGNITO_* secrets held prod's values, so a
+        # signup or account deletion through staging hit real prod users.
+        if [ "$COGNITO_USER_POOL_ID" = "$PROD_COGNITO_USER_POOL_ID" ]; then
+          echo "::error::STAGING_COGNITO_USER_POOL_ID is the production pool. Point it at the staging pool."
+          exit 1
+        fi
       env:
+        PROD_COGNITO_USER_POOL_ID: ${{ secrets.PROD_COGNITO_USER_POOL_ID }}
         COGNITO_USER_POOL_ID: ${{ secrets.STAGING_COGNITO_USER_POOL_ID }}
         COGNITO_CLIENT_ID: ${{ secrets.STAGING_COGNITO_CLIENT_ID }}
         SHARE_TOKEN_SECRET: ${{ secrets.STAGING_SHARE_TOKEN_SECRET }}
