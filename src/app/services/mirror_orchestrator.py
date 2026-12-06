@@ -103,6 +103,9 @@ class VisionResponse:
 _PREFLIGHT_MAX_LOOPS = int(os.getenv("MIRRORGPT_PREFLIGHT_MAX_LOOPS", "3"))
 _PREFLIGHT_MAX_ANCHORS = int(os.getenv("MIRRORGPT_PREFLIGHT_MAX_ANCHORS", "3"))
 _PREFLIGHT_MAX_CHARS = int(os.getenv("MIRRORGPT_PREFLIGHT_MAX_CHARS", "1200"))
+# One GetItem of the rr-1.1 snapshot pointer; past this, chat proceeds with no
+# patterns rather than waiting (the read runs in parallel with history).
+_PREFLIGHT_SNAPSHOT_TIMEOUT_S = 0.5
 
 
 class ResponseGenerator:
@@ -825,22 +828,22 @@ class MirrorOrchestrator:
             return None
 
     async def _fetch_active_loops(self, user_id: str) -> List[Any]:
-        """Top-N active Echo Map loops (intensity > 0), highest intensity first.
+        """Top-N active rr-1.1 loops from the user's published snapshot.
 
-        Reads the loop-state store directly via query_by_user rather than
-        build_snapshot(), which would couple chat to reflection-session
-        expiry (raises SessionExpired). See docs/MIRRORGPT_MEMORY_PLAN.md.
-        Empty when the patterns flag is off.
+        Loop patterns come only from the user's own words, so this reads the
+        rr-1.1 snapshot pointer (chat-derived observations), never the V1
+        quiz-seeded loop-state table. One GetItem with a timeout; fails open
+        to []. Empty when the patterns flag is off.
         """
         if not self.enable_preflight_patterns:
             return []
-        from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
+        from .patterns import chat_preflight
 
-        repo = EchoLoopStateRepo()
-        rows = await repo.query_by_user(user_id)
-        active = [r for r in rows if float(r.intensity_score or 0) > 0]
-        active.sort(key=lambda r: float(r.intensity_score or 0), reverse=True)
-        return active[:_PREFLIGHT_MAX_LOOPS]
+        return await chat_preflight.load_chat_patterns(
+            user_id,
+            limit=_PREFLIGHT_MAX_LOOPS,
+            timeout_s=_PREFLIGHT_SNAPSHOT_TIMEOUT_S,
+        )
 
     async def _fetch_active_anchors(self, user_id: str) -> List[Any]:
         """The user's active, MirrorGPT-scoped Life Anchors (Tier 4).
@@ -925,30 +928,15 @@ class MirrorOrchestrator:
                     lines.append(f"  Guidance: {guidance}")
 
         if loops:
-            tone_library = None
-            try:
-                from .echo.tone_library_loader import load_tone_library
-
-                tone_library = load_tone_library()
-            except Exception as e:  # noqa: BLE001 — guidance is optional
-                logger.warning(f"preflight: tone library load failed: {e}")
-
+            # rr-1.1 loops carry their configured reflection line. Tags are
+            # model-generated and never reach the prompt. A null trend is the
+            # first-observed display state, never "rising" (handoff §7).
             lines.append("Active emotional patterns:")
             for lp in loops:
-                guidance = ""
-                if tone_library is not None:
-                    try:
-                        guidance = (
-                            " "
-                            + tone_library.lookup(
-                                lp.loop_id, lp.tone_state
-                            ).reflection_line
-                        )
-                    except Exception:  # noqa: BLE001 — skip missing entries
-                        guidance = ""
+                trend = lp.trend_state or "first observed"
                 lines.append(
-                    f"- {lp.loop_id}: {lp.tone_state}, "
-                    f"{lp.intensity_label} intensity.{guidance}"
+                    f"- {lp.loop_family}: {trend}, "
+                    f"{lp.intensity_label} intensity. {lp.reflection_line}"
                 )
 
         if summary_text:

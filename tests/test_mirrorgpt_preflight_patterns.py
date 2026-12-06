@@ -8,19 +8,20 @@ See docs/MIRRORGPT_MEMORY_PLAN.md Phase 1.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.app.models.conversation import Conversation
-from src.app.models.echo_loop_state import EchoLoopState
 from src.app.models.life_anchor import LifeAnchor
 from src.app.services.mirror_orchestrator import (
     _PREFLIGHT_MAX_CHARS,
     MirrorOrchestrator,
 )
 from src.app.services.openai_service import ChatMessage
+from src.app.services.patterns.contract import LoopV11
 
 # --------------------------------------------------------------------------
 # Helpers
@@ -60,18 +61,24 @@ def _anchor(
 
 
 def _loop(
-    loop_id: str,
+    family: str,
     *,
-    tone: str = "rising",
+    tone: Optional[str] = "rising",
     score: float = 0.7,
-    label: str = "High",
-) -> EchoLoopState:
-    return EchoLoopState(
-        user_id="user-1",
-        loop_id=loop_id,
-        tone_state=tone,
+    label: str = "high",
+) -> LoopV11:
+    return LoopV11(
+        loop_family=family,  # type: ignore[arg-type]
+        trend_state=tone,  # type: ignore[arg-type]
+        trend_status="available" if tone else "insufficient_history",
         intensity_score=score,
-        intensity_label=label,
+        intensity_label=label,  # type: ignore[arg-type]
+        last_seen=datetime.now(timezone.utc),
+        recently_changed=False,
+        icon_key="icon",
+        reflection_line=f"{family} line.",
+        action_label="Act",
+        pattern_tags=[],
     )
 
 
@@ -97,16 +104,14 @@ def _conv(
 
 @pytest.mark.asyncio
 async def test_preflight_none_and_no_db_when_flag_off():
-    """Flag off → returns None instantly without touching the loop store."""
+    """Flag off → returns None instantly without touching the snapshot."""
     orch = _make_orchestrator(preflight=False)
 
-    with patch(
-        "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-    ) as repo_cls:
+    with patch("src.app.services.patterns.chat_preflight.load_chat_patterns") as loader:
         result = await orch._load_preflight_data("user-1", "c-1")
 
     assert result is None
-    repo_cls.assert_not_called()
+    loader.assert_not_called()
 
 
 # --------------------------------------------------------------------------
@@ -117,7 +122,7 @@ async def test_preflight_none_and_no_db_when_flag_off():
 @pytest.mark.asyncio
 async def test_preflight_packet_includes_patterns_and_summary():
     orch = _make_orchestrator(preflight=True)
-    loops = [_loop("grief", tone="rising", score=0.8, label="High")]
+    loops = [_loop("grief", tone="rising", score=0.8, label="high")]
     prior = _conv(
         "c-old",
         summary="Processing a recent loss.",
@@ -126,13 +131,12 @@ async def test_preflight_packet_includes_patterns_and_summary():
 
     with (
         patch(
-            "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-        ) as repo_cls,
+            "src.app.services.patterns.chat_preflight.load_chat_patterns",
+            new_callable=AsyncMock,
+        ) as loader,
         patch("src.app.services.conversation_service.ConversationService") as cs_cls,
     ):
-        repo = AsyncMock()
-        repo.query_by_user.return_value = loops
-        repo_cls.return_value = repo
+        loader.return_value = loops
         cs = AsyncMock()
         cs.get_recent_conversations.return_value = [prior]
         cs_cls.return_value = cs
@@ -145,14 +149,10 @@ async def test_preflight_packet_includes_patterns_and_summary():
 
     assert isinstance(result, ChatMessage)
     assert result.role == "system"
-    assert "background only" in result.content.lower()
+    assert "background only" in str(result.content).lower()
     assert "grief" in result.content
-    # Tone-library guidance line is appended (assert against the real library
-    # so this doesn't hard-code copy that may be edited).
-    from src.app.services.echo.tone_library_loader import load_tone_library
-
-    expected_line = load_tone_library().lookup("grief", "rising").reflection_line
-    assert expected_line in result.content
+    # The snapshot's configured reflection line is appended.
+    assert "grief line." in result.content
     # Tier 2 recent summary + open thread.
     assert "Processing a recent loss." in result.content
     assert "hasn't told family" in result.content
@@ -167,13 +167,12 @@ async def test_preflight_degrades_to_summary_when_loops_fail():
 
     with (
         patch(
-            "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-        ) as repo_cls,
+            "src.app.services.patterns.chat_preflight.load_chat_patterns",
+            new_callable=AsyncMock,
+        ) as loader,
         patch("src.app.services.conversation_service.ConversationService") as cs_cls,
     ):
-        repo = AsyncMock()
-        repo.query_by_user.side_effect = RuntimeError("ddb down")
-        repo_cls.return_value = repo
+        loader.side_effect = RuntimeError("ddb down")
         cs = AsyncMock()
         cs.get_recent_conversations.return_value = [prior]
         cs_cls.return_value = cs
@@ -196,13 +195,12 @@ async def test_preflight_none_when_no_patterns_and_no_summary():
 
     with (
         patch(
-            "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-        ) as repo_cls,
+            "src.app.services.patterns.chat_preflight.load_chat_patterns",
+            new_callable=AsyncMock,
+        ) as loader,
         patch("src.app.services.conversation_service.ConversationService") as cs_cls,
     ):
-        repo = AsyncMock()
-        repo.query_by_user.return_value = []
-        repo_cls.return_value = repo
+        loader.return_value = []
         cs = AsyncMock()
         cs.get_recent_conversations.return_value = []
         cs_cls.return_value = cs
@@ -214,34 +212,25 @@ async def test_preflight_none_when_no_patterns_and_no_summary():
 
 
 # --------------------------------------------------------------------------
-# _fetch_active_loops — filter + rank + cap
+# _fetch_active_loops — delegates to the rr-1.1 snapshot reader
 # --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_fetch_active_loops_filters_resolved_and_ranks_top_n():
+async def test_fetch_active_loops_returns_rr11_snapshot_loops():
     orch = _make_orchestrator(preflight=True)
-    rows = [
-        _loop("pressure", score=0.2, label="Low"),
-        _loop("grief", score=0.9, label="High"),
-        _loop("agency", score=0.0, label="Low"),  # resolved → filtered out
-        _loop("overwhelm", score=0.5, label="Medium"),
-        _loop("transition", score=0.7, label="High"),
-    ]
+    rows = [_loop("grief", score=0.9), _loop("transition", score=0.7)]
 
     with patch(
-        "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-    ) as repo_cls:
-        repo = AsyncMock()
-        repo.query_by_user.return_value = rows
-        repo_cls.return_value = repo
-
+        "src.app.services.patterns.chat_preflight.load_chat_patterns",
+        new_callable=AsyncMock,
+    ) as loader:
+        loader.return_value = rows
         active = await orch._fetch_active_loops("user-1")
 
-    ids = [lp.loop_id for lp in active]
-    # intensity 0 dropped; sorted desc; capped to default top-3.
-    assert ids == ["grief", "transition", "overwhelm"]
-    assert "agency" not in ids
+    assert [lp.loop_family for lp in active] == ["grief", "transition"]
+    assert loader.await_args is not None
+    assert loader.await_args.args == ("user-1",)
 
 
 # --------------------------------------------------------------------------
@@ -377,17 +366,16 @@ async def test_process_mirror_chat_suppresses_tier2_summary_when_carrier_fires()
             "src.app.services.conversation_service.ConversationService"
         ) as mock_cs_class,
         patch(
-            "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-        ) as repo_cls,
+            "src.app.services.patterns.chat_preflight.load_chat_patterns",
+            new_callable=AsyncMock,
+        ) as loader,
     ):
         mock_cs = AsyncMock()
         mock_cs_class.return_value = mock_cs
         mock_cs.get_conversation_history.return_value = []  # empty → carrier fires
         mock_cs.get_user_mirrorgpt_signals.return_value = []
         mock_cs.get_recent_conversations.return_value = [prior]
-        repo = AsyncMock()
-        repo.query_by_user.return_value = [_loop("grief", tone="rising")]
-        repo_cls.return_value = repo
+        loader.return_value = [_loop("grief", tone="rising")]
 
         result = await orch.process_mirror_chat(
             user_id="user-1",
@@ -513,9 +501,7 @@ async def test_load_preflight_runs_when_only_life_anchors_flag_on():
     orch = _make_orchestrator(preflight=False, life_anchors=True)
     with (
         patch("src.app.repositories.life_anchor_repo.LifeAnchorRepo") as la_cls,
-        patch(
-            "src.app.repositories.echo_loop_state_repo.EchoLoopStateRepo"
-        ) as loop_cls,
+        patch("src.app.services.patterns.chat_preflight.load_chat_patterns") as loader,
     ):
         la = AsyncMock()
         la.list_active_for_user.return_value = [_anchor("a1")]
@@ -527,7 +513,7 @@ async def test_load_preflight_runs_when_only_life_anchors_flag_on():
     loops, prior, anchors = data
     assert loops == []  # patterns flag off → loops not fetched
     assert [a.anchor_id for a in anchors] == ["a1"]
-    loop_cls.assert_not_called()
+    loader.assert_not_called()
 
 
 @pytest.mark.asyncio
