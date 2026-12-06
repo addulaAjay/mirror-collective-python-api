@@ -162,3 +162,6 @@ logs/
 *.temp
 node_modules
 commit_log.txt
+
+# Knowledge-graph build output (graphify). Large, regenerable, machine-specific.
+graphify-out/

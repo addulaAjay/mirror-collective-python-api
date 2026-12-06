@@ -143,6 +143,9 @@ jobs:
 
   deploy-staging:
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
     needs: build
     if: github.ref == 'refs/heads/develop'
 
@@ -236,6 +239,15 @@ jobs:
     needs: build
     # Production deploys on every push to main.
     if: github.ref == 'refs/heads/main'
+    # One production deploy at a time. Two merges a minute apart is enough to
+    # overlap: PR #173 (2026-11-09) failed with "Cannot delete ChangeSet in
+    # status CREATE_IN_PROGRESS" because #172's deploy was still running, and
+    # its backend then sat undeployed for three weeks. cancel-in-progress
+    # stays false - cancelling a half-applied CloudFormation update is worse
+    # than queueing behind it.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
 
     steps:
     - uses: actions/checkout@v5
@@ -312,6 +324,13 @@ jobs:
         APPLE_APP_STORE_ISSUER_ID: ${{ secrets.PROD_APPLE_APP_STORE_ISSUER_ID }}
         APPLE_APP_STORE_PRIVATE_KEY: ${{ secrets.PROD_APPLE_APP_STORE_PRIVATE_KEY }}
         APPLE_APP_STORE_APP_APPLE_ID: ${{ secrets.PROD_APPLE_APP_STORE_APP_APPLE_ID }}
+        # Rollout flags. serverless.yml reads each with a 'false' default, so a
+        # variable not forwarded here ships the feature OFF regardless of what
+        # is set in the repository. Declared as vars, not secrets: these are
+        # switches, not credentials, and should be readable in the UI.
+        ECHO_INBOX_ENABLED: ${{ vars.PROD_ECHO_INBOX_ENABLED }}
+        REFLECTION_ROOM_ENABLED: ${{ vars.PROD_REFLECTION_ROOM_ENABLED }}
+        ECHO_VAULT_EMIT_SUBSCRIPTION_CODE: ${{ vars.PROD_ECHO_VAULT_EMIT_SUBSCRIPTION_CODE }}
 
     # Upload brand images to the public bucket created by the deploy. Prod
     # deploys to stage "production-v2", so the bucket is
