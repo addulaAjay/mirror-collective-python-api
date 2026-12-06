@@ -3,7 +3,11 @@
 Stored in ``mc_practice_records`` (PK ``user_id``, SK ``sk``):
 
   rec#<recommendation_id>   one recommendation; TTL'd
-  cmp#<completion_id>       one accepted completion; kept (cooldown + ranking)
+  cmp#<completion_id>       one accepted completion; the idempotency guard and
+                            source of truth (vote updates land here first)
+  cmt#<completed_at>#<completion_id>
+                            time-ordered copy of the same completion, so the
+                            cooldown/ranking read is a bounded range query
 
 Both ids are derived from the user and the client's idempotency key, so a
 retry maps to the same row and a conditional put records it exactly once.
@@ -20,6 +24,7 @@ from typing import Any, Dict, Optional, Tuple
 
 REC_PREFIX = "rec#"
 CMP_PREFIX = "cmp#"
+CMT_PREFIX = "cmt#"
 _ID_HEX = 24
 
 
@@ -38,6 +43,12 @@ def completion_id_for(user_id: str, completion_event_id: str) -> str:
 
 def to_iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def sortable_ts(dt: datetime) -> str:
+    """Fixed-width UTC timestamp whose string order is time order (always
+    microseconds, unlike ``isoformat``, which drops a zero fraction)."""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def from_iso(value: str) -> datetime:
@@ -194,6 +205,14 @@ class Completion:
             item["helpful"] = self.helpful
         if self.feedback_at is not None:
             item["feedback_at"] = to_iso(self.feedback_at)
+        return item
+
+    def to_index_item(self) -> Dict[str, Any]:
+        """The ``cmt#`` time-ordered copy (same attributes, other key)."""
+        item = self.to_item()
+        item["sk"] = (
+            CMT_PREFIX + sortable_ts(self.completed_at) + "#" + self.completion_id
+        )
         return item
 
     @classmethod

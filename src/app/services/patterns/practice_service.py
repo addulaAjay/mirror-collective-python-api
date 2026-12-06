@@ -9,7 +9,16 @@
   completion nor extends the cooldown (completed_at is unchanged).
 
 Completions and votes never change loop scores (§5): this module never writes
-observations or snapshots. Snapshot reads may publish a new version when the
+observations or snapshots.
+
+Logs carry ids, versions and outcomes only — never the loop family, pool or
+trend (§14: no private content in operational logs; the family is a user's
+emotional pattern and every log line is bound to user_id).
+
+Known gap (tracked with the observation-deletion work): nothing yet links a
+recommendation to whether its snapshot's evidence still exists, so a live
+recommendation stays completable (and a recommend replay returns it) after
+the evidence behind it is deleted, until its short TTL expires (§13, §14). Snapshot reads may publish a new version when the
 evidence changed, exactly as GET /echo/snapshot does.
 """
 
@@ -37,6 +46,13 @@ from .practice_selector import CompletionView, SafetyPrefs, Selected, select_pra
 from .snapshot_service import PatternSnapshotService
 
 logger = logging.getLogger(__name__)
+
+
+# A conditional put lost to a concurrent write, but a strongly consistent
+# re-read still finds no row (e.g. the row expired/was deleted in between).
+# Retryable: the same idempotency key resolves on the next attempt.
+WRITE_IN_PROGRESS = "write_in_progress"
+_RETRY_AFTER = timedelta(seconds=1)
 
 
 class PracticeError(Exception):
@@ -78,6 +94,11 @@ class CompleteInput:
 class CompleteResult:
     completion: Completion
     created: bool  # False when a duplicate replayed the original outcome
+
+
+def _in_progress(message: str, now: datetime) -> PracticeError:
+    """409 the client may retry with the same key (Retry-After: 1)."""
+    return PracticeError(WRITE_IN_PROGRESS, 409, message, now + _RETRY_AFTER)
 
 
 def _safety(prefs: UserPersonalization) -> SafetyPrefs:
@@ -125,7 +146,9 @@ class PracticeService:
             and self.scoring.agency_low_tag in loop.pattern_tags
         )
         prefs = await self.prefs.get_or_default(user_id)
-        completions = await self.records.list_completions(user_id)
+        completions = await self.records.list_completions(
+            user_id, since=now - timedelta(days=self.cfg.history_days), until=now
+        )
         selection = select_practice(
             self.cfg,
             family=loop.loop_family,
@@ -167,16 +190,14 @@ class PracticeService:
             # A concurrent request with the same key won the write.
             winner = await self._replay_recommendation(user_id, rec_id, req, now)
             if winner is None:
-                raise PracticeError("conflict", 409, "Recommendation is being created")
+                raise _in_progress("Recommendation is being created", now)
             return winner
         logger.info(
-            "rr-1.1 practice recommended rec=%s snapshot=%s family=%s pool=%s "
-            "practice=%s",
+            "rr-1.1 practice recommended rec=%s snapshot=%s practice=%s config=%s",
             rec_id,
             req.snapshot_id,
-            loop.loop_family,
-            selection.pool,
             p.id,
+            self.cfg.version,
         )
         return rec
 
@@ -229,6 +250,9 @@ class PracticeService:
         cmp_id = completion_id_for(user_id, req.completion_event_id)
         replay = await self._replay_completion(user_id, cmp_id, req)
         if replay is not None:
+            # Re-write the time-ordered copy: heals a crash between the two
+            # writes of the original request.
+            await self.records.put_completion_index(replay)
             return CompleteResult(replay, created=False)
 
         rec = await self.records.get_recommendation(user_id, req.recommendation_id, now)
@@ -260,14 +284,18 @@ class PracticeService:
         if not await self.records.create_completion(completion):
             winner = await self._replay_completion(user_id, cmp_id, req)
             if winner is None:
-                raise PracticeError("conflict", 409, "Completion is being recorded")
+                raise _in_progress("Completion is being recorded", now)
+            await self.records.put_completion_index(winner)
             return CompleteResult(winner, created=False)
+        await self.records.put_completion_index(completion)
         logger.info(
-            "rr-1.1 practice completed cmp=%s rec=%s family=%s practice=%s",
+            "rr-1.1 practice completed cmp=%s rec=%s snapshot=%s practice=%s "
+            "config=%s",
             cmp_id,
             rec.recommendation_id,
-            rec.loop_family,
+            rec.snapshot_id,
             rec.practice.id,
+            rec.config_version,
         )
         return CompleteResult(completion, created=True)
 
@@ -303,4 +331,5 @@ class PracticeService:
         updated = replace(existing, helpful=helpful, feedback_at=now)
         if not await self.records.replace_completion(updated):
             return None
+        await self.records.put_completion_index(updated)
         return updated

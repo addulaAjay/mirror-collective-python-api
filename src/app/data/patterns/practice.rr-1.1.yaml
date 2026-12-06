@@ -48,8 +48,16 @@ ranking:
   time_of_day_weight: 0.5
 
 # Recommendation records expire after this many days (a completion must
-# reference a live recommendation).
-recommendation_ttl_days: 30
+# reference a live recommendation). One day covers an opened practice; it is
+# kept short because cooldown is checked at recommend time only, so several
+# recommendations obtained before any completion stay completable (§13
+# preserves an opened recommendation through completion) until they expire.
+recommendation_ttl_days: 1
+
+# Cooldown and ranking read only completions from the last history_days.
+# 180 days: a vote's decayed weight is 2^(-180/21) < 0.01 there. Must cover
+# the longest cooldown and recent_use_days (checked at load).
+history_days: 180
 
 # §12 exact instructions. `breath: true` marks the practices no_breathwork
 # excludes (their instructions explicitly use breath). `type` is matched

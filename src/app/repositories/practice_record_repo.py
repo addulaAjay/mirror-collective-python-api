@@ -3,12 +3,17 @@
 rr-1.1 recommendations and completions; see models/practice_record.py for the
 key layout. Writes are conditional puts on deterministic ids, so a retried
 request with the same idempotency key records nothing new.
+
+Every read is strongly consistent (``ConsistentRead=True``): the service
+depends on read-after-write (replay after a lost conditional put, done right
+after recommend, feedback right after done, cooldown right after a
+completion), which eventually consistent reads can miss.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from boto3.dynamodb.conditions import Attr, Key
@@ -16,7 +21,14 @@ from botocore.exceptions import ClientError
 
 from ..core.exceptions import InternalServerError
 from ..core.resource_names import resource_name
-from ..models.practice_record import CMP_PREFIX, REC_PREFIX, Completion, Recommendation
+from ..models.practice_record import (
+    CMP_PREFIX,
+    CMT_PREFIX,
+    REC_PREFIX,
+    Completion,
+    Recommendation,
+    sortable_ts,
+)
 from ._base import _RepoBase
 from ._serializers import from_ddb
 
@@ -55,13 +67,27 @@ class PracticeRecordRepo(_RepoBase):
             logger.error("DDB put error on %s: %s", self.table_name, exc)
             raise InternalServerError("Failed to write practice record") from exc
 
+    async def _put(self, item: Dict[str, Any]) -> None:
+        """Unconditional put (idempotent overwrite of a derived row)."""
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                await table.put_item(Item=item)
+        except ClientError as exc:
+            logger.error("DDB put error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to write practice record") from exc
+
     async def _get(self, user_id: str, sk: str) -> Optional[Dict[str, Any]]:
         try:
             async with self.session.resource(
                 "dynamodb", **self._get_dynamodb_kwargs()
             ) as ddb:
                 table = await ddb.Table(self.table_name)
-                response = await table.get_item(Key={"user_id": user_id, "sk": sk})
+                response = await table.get_item(
+                    Key={"user_id": user_id, "sk": sk}, ConsistentRead=True
+                )
             item = response.get("Item")
             return from_ddb(item) if item else None
         except ClientError as exc:
@@ -97,9 +123,26 @@ class PracticeRecordRepo(_RepoBase):
         item = await self._get(user_id, CMP_PREFIX + completion_id)
         return Completion.from_item(item) if item else None
 
-    async def list_completions(self, user_id: str) -> List[Completion]:
-        """Every accepted completion of the user (cooldown + ranking input)."""
+    async def put_completion_index(self, completion: Completion) -> None:
+        """Write (or rewrite) the time-ordered copy of a completion.
+
+        Idempotent: the key is derived from the stored ``completed_at`` and
+        completion id, so a replay or a vote rewrites the same row. The
+        ``cmp#`` row stays the dedup guard and source of truth.
+        """
+        await self._put(completion.to_index_item())
+
+    async def list_completions(
+        self, user_id: str, *, since: datetime, until: datetime
+    ) -> List[Completion]:
+        """Accepted completions with ``since <= completed_at``, read from the
+        time-ordered ``cmt#`` rows (cooldown + ranking input). Bounded by
+        ``since`` so the read does not grow with the user's whole history."""
         items: List[Dict[str, Any]] = []
+        low = CMT_PREFIX + sortable_ts(since)
+        # Upper bound one second past ``until`` so a completion written in
+        # this same instant is included; "~" sorts after the "#<id>" suffix.
+        high = CMT_PREFIX + sortable_ts(until + timedelta(seconds=1)) + "~"
         try:
             async with self.session.resource(
                 "dynamodb", **self._get_dynamodb_kwargs()
@@ -107,7 +150,8 @@ class PracticeRecordRepo(_RepoBase):
                 table = await ddb.Table(self.table_name)
                 kwargs: Dict[str, Any] = {
                     "KeyConditionExpression": Key("user_id").eq(user_id)
-                    & Key("sk").begins_with(CMP_PREFIX)
+                    & Key("sk").between(low, high),
+                    "ConsistentRead": True,
                 }
                 while True:
                     response = await table.query(**kwargs)

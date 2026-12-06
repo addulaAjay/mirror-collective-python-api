@@ -10,7 +10,11 @@ Bodies are bare JSON (no ``{success, data}`` envelope): the app reads them at
 the top level (src/features/reflection-room/v11/client.ts). Typed failures
 are ``{error, message, next_eligible_at}`` with ``error`` one of
 ``stale_snapshot``, ``cooldown_active``, ``no_eligible_practice`` (the codes
-the app branches on) or another stable snake_case code.
+the app branches on) or another stable snake_case code. ``write_in_progress``
+(409, Retry-After: 1) means a concurrent request with the same idempotency key
+is mid-write: retry with the same key; the action is not lost.
+
+Practice fixtures shared with the app mock: contracts/rr-1.1/fixtures/practice.
 
 These replace the V1 routes on the same paths. Reflection Room has no real
 users yet, so older app builds' V1 practice screens stop working; accepted.
@@ -23,9 +27,10 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+from typing_extensions import Annotated
 
 from ..core.idempotency import MAX_CLIENT_KEY_LEN
 from ..core.security import get_current_user
@@ -57,8 +62,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Reflection Room rr-1.1 practice"])
 
 Clock = Callable[[], datetime]
-SourceScreen = Literal["mirror_moment", "echo_map"]
+# Handoff D5: the practice is offered on Mirror Moment only (app types.ts).
+SourceScreen = Literal["mirror_moment"]
 _Id = Field(min_length=1, max_length=MAX_CLIENT_KEY_LEN)
+# Stripped before the length check, so a whitespace-only id is rejected (422).
+_EventId = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=MAX_CLIENT_KEY_LEN
+    ),
+]
+# An oversized path id would make DynamoDB reject the key (500); 422 instead.
+_CompletionIdPath = Path(min_length=1, max_length=MAX_CLIENT_KEY_LEN)
 
 
 # ── wire models (mirrored by the app's v11/types.ts) ─────────────────────────
@@ -89,7 +104,7 @@ class RecommendPracticeResponse(BaseModel):
 
 
 class CompletePracticeRequest(BaseModel):
-    completion_event_id: str = _Id
+    completion_event_id: _EventId
     recommendation_id: str = _Id
     snapshot_id: str = _Id
     practice_id: str = _Id
@@ -270,7 +285,7 @@ async def complete_practice(
     clock: Clock = Depends(get_clock),
 ) -> Any:
     user_id = _user_id(current_user)
-    event_id = request.completion_event_id.strip()
+    event_id = request.completion_event_id  # already stripped
     header_key = _idempotency_key(idempotency_key)
     if header_key is not None and header_key != event_id:
         return _error(
@@ -335,8 +350,8 @@ async def _apply_feedback(
     ),
 )
 async def set_feedback(
-    completion_id: str,
     request: FeedbackRequest,
+    completion_id: str = _CompletionIdPath,
     current_user: Dict[str, Any] = Depends(get_current_user),
     service: PracticeService = Depends(get_practice_service),
     telemetry: TelemetryEmitter = Depends(get_telemetry_emitter),
@@ -369,8 +384,8 @@ async def set_feedback(
     ),
 )
 async def update_helpful_alias(
-    completion_id: str,
     request: LegacyHelpfulRequest,
+    completion_id: str = _CompletionIdPath,
     current_user: Dict[str, Any] = Depends(get_current_user),
     service: PracticeService = Depends(get_practice_service),
     legacy: PracticeCompletionRepo = Depends(get_legacy_completion_repo),
