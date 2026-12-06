@@ -1,0 +1,44 @@
+# Reflection Room V1.1 — pattern scoring (handoff §5).
+#
+# These are the handoff's "New V1 default" product heuristics, not validated
+# psychological measurements. Change a value only together with the handoff
+# and the §6 acceptance fixture (tests/test_pattern_scorer.py).
+version: rr-1.1
+
+families: [pressure, overwhelm, grief, self_silencing, agency, transition]
+
+# Current window (t − window_days, t]; baseline (t − 2·window_days, t − window_days].
+# t = latest accepted observation time for the family. UTC day buckets.
+window_days: 7
+
+# Recency weight r = 2^(−age_days / half_life_days), age from the window's end.
+recency_half_life_days: 7
+
+# x = raw_level / max_level
+max_level: 4
+
+# F = frequency_floor + (1 − frequency_floor) × min(n / frequency_full_days, 1)
+frequency_floor: 0.8
+frequency_full_days: 3
+
+# Trend needs at least this many observed days in BOTH windows.
+min_days_for_trend: 2
+trend_threshold: 0.10
+
+# Display bands: low < band_medium ≤ medium < band_high ≤ high
+band_medium: 0.40
+band_high: 0.70
+
+# Active if current score ≥ active_floor and last_seen within freshness_days of now.
+active_floor: 0.25
+freshness_days: 7
+# Fresh agency whose latest observation carries this tag is active even below the floor.
+agency_low_tag: agency_low
+
+# Ranking caps
+max_map_families: 6
+max_signature_families: 3
+
+# Extractor gate (handoff §4); used by the extraction pipeline, kept here so one
+# file versions every scoring decision.
+min_confidence: 0.70
