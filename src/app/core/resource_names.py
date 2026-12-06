@@ -76,3 +76,13 @@ def resource_name(key: str, local_default: str) -> str:
         return pattern.format(service=service, stage=stage)
 
     return local_default
+
+
+def name_for_stage(key: str, service: str, stage: str) -> str:
+    """Physical name of ``key`` in an explicit stage, ignoring the environment.
+
+    For operator tooling that addresses two stages at once (e.g. the tester
+    migration reads production and writes staging). Raises KeyError for an
+    unregistered key.
+    """
+    return _PATTERNS[key].format(service=service, stage=stage)
