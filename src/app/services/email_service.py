@@ -27,6 +27,25 @@ from ..core.log_sanitize import mask_email
 logger = logging.getLogger(__name__)
 
 
+def recipient_allowed(to_email: str) -> bool:
+    """Whether ``to_email`` may receive mail from this deployment.
+
+    EMAIL_RECIPIENT_ALLOWLIST is a comma-separated list of full addresses
+    and/or ``@domain`` suffixes, matched case-insensitively. Unset or empty
+    means unrestricted (production). Staging sets it so that test echoes and
+    shares never reach real recipients' inboxes.
+    """
+    raw = os.getenv("EMAIL_RECIPIENT_ALLOWLIST", "")
+    entries = [e.strip().lower() for e in raw.split(",") if e.strip()]
+    if not entries:
+        return True
+    email = to_email.strip().lower()
+    return any(
+        email.endswith(entry) if entry.startswith("@") else email == entry
+        for entry in entries
+    )
+
+
 # Shared botocore Config for SES clients. We open a fresh aioboto3 client per
 # send (cheap with aioboto3), but every client honours these tuned defaults so
 # burst email traffic doesn't saturate the default 10-connection pool or fall
@@ -364,8 +383,16 @@ If you didn't expect this email, you can safely ignore it.
             text_body: Plain text content
 
         Returns:
-            True if sent successfully
+            True if sent successfully (or deliberately suppressed by the
+            recipient allowlist, so callers carry on as if it was sent)
         """
+        if not recipient_allowed(to_email):
+            logger.info(
+                f"Email to {mask_email(to_email)} suppressed: "
+                "not in EMAIL_RECIPIENT_ALLOWLIST"
+            )
+            return True
+
         try:
             async with self.session.client(
                 "ses", region_name=self.region, config=_SES_CLIENT_CONFIG

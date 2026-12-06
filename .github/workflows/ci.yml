@@ -260,6 +260,11 @@ jobs:
         # STAGING_* repo variable to "false" to hide one on staging too.
         ECHO_INBOX_ENABLED: ${{ vars.STAGING_ECHO_INBOX_ENABLED || 'true' }}
         REFLECTION_ROOM_ENABLED: ${{ vars.STAGING_REFLECTION_ROOM_ENABLED || 'true' }}
+        # Staging emails everyone, like production (decided 2026-12-06:
+        # TestFlight testers share echoes with real recipients). To restrict
+        # it, set the STAGING_EMAIL_RECIPIENT_ALLOWLIST repo variable to
+        # comma-separated addresses / @domains; unset means unrestricted.
+        EMAIL_RECIPIENT_ALLOWLIST: ${{ vars.STAGING_EMAIL_RECIPIENT_ALLOWLIST }}
 
     # Upload the rich-email brand images to the public bucket the deploy just
     # created (mirror-collective-email-assets-<stage>). Runs from the repo
