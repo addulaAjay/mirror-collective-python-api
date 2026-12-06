@@ -7,6 +7,7 @@ query and the whole 14-day scoring window is one range query:
   observation  {at}#{source}#{version:06d}#{family}   one per family per version
   source       {at}#{source}#{version:06d}#~source    processing marker
   tombstone    {at}#{source}#~deleted                 source deleted; blocks late writes
+  erased       ~erased                                account deleted; blocks late writes
 
 Only spans are stored, never the user's text (it stays in the messages table).
 """
@@ -25,6 +26,9 @@ SourceStatus = Literal["complete", "error"]
 
 SOURCE_SUFFIX = "~source"
 TOMBSTONE_SUFFIX = "~deleted"
+# Sorts after every timestamp-prefixed key, so it never lands in a scoring
+# window query's results as anything but a non-observation row.
+ERASED_SK = "~erased"
 _TS_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 

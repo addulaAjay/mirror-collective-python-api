@@ -1,4 +1,4 @@
-"""Physical names of the stage's DynamoDB tables and S3 buckets.
+"""Physical names of the stage's DynamoDB tables, SQS queues and S3 buckets.
 
 These used to be 24 separate Lambda environment variables (~1.9 KB), which
 left about 98 bytes under Lambda's 4 KB environment limit and made a deploy
@@ -11,8 +11,7 @@ Resolution order for each name:
   2. the stage pattern below, if SERVICE_NAME and STAGE are both set;
   3. the caller's local default (DynamoDB Local / moto names).
 
-Keep the patterns in sync with `custom.tables` / `custom.buckets` in
-serverless.yml. tests/test_resource_names.py pins them to the live
+Keep the patterns in sync with `custom.names` in serverless.yml. tests/test_resource_names.py pins them to the live
 production-v2 names.
 """
 
@@ -53,6 +52,7 @@ _PATTERNS: Mapping[str, str] = MappingProxyType(
             "{service}-user-personalization-{stage}"
         ),
         "DYNAMODB_LIFE_ANCHORS_TABLE": "{service}-life-anchors-{stage}",
+        "SQS_PATTERN_CAPTURE_QUEUE": "{service}-pattern-capture-{stage}",
         "ECHO_MEDIA_BUCKET": "mirror-collective-vault-storage-{stage}",
         "EMAIL_ASSETS_BUCKET": "mirror-collective-email-assets-{stage}",
     }

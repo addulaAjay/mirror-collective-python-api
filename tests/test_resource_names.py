@@ -54,6 +54,8 @@ LIVE_PRODUCTION_V2 = {
     "DYNAMODB_USER_PERSONALIZATION_TABLE": (
         f"{SERVICE}-user-personalization-production-v2"
     ),
+    # Reflection Room V1.1 capture queue — not yet deployed; added with it.
+    "SQS_PATTERN_CAPTURE_QUEUE": f"{SERVICE}-pattern-capture-production-v2",
     "ECHO_MEDIA_BUCKET": "mirror-collective-vault-storage-production-v2",
     "EMAIL_ASSETS_BUCKET": "mirror-collective-email-assets-production-v2",
 }

@@ -227,6 +227,28 @@ provider:
               - '/'
               - - Fn::GetAtt: [ LifeAnchorsTable, Arn ]
                 - 'index/*'
+        # Reflection Room V1.1 capture pipeline (handoff §2 stage 1). The api
+        # function sends a saved chat turn's ids to the queue; the consumer's
+        # receive/delete grants are added by Serverless for the sqs event.
+        - Effect: Allow
+          Action:
+            - sqs:SendMessage
+            - sqs:GetQueueUrl
+          Resource:
+            - Fn::GetAtt: [ PatternCaptureQueue, Arn ]
+        # Capture on/off switch, read at runtime (cached 5 min) because the
+        # Lambda environment is full. See custom.patternCapture below.
+        - Effect: Allow
+          Action:
+            - ssm:GetParameter
+          Resource:
+            - Fn::Join:
+              - ''
+              - - 'arn:aws:ssm:'
+                - Ref: AWS::Region
+                - ':'
+                - Ref: AWS::AccountId
+                - ':parameter/mirror-collective/${self:provider.stage}/reflection-room/capture-mode'
         - Effect: Allow
           Action:
             - s3:PutObject
@@ -501,6 +523,30 @@ functions:
             detail:
               status:
                 - COMPLETE
+
+  # Reflection Room V1.1 capture consumer (handoff §2 stages 1-2): one SQS
+  # record per saved user chat turn (ids only) -> re-read the turn -> pattern
+  # extractor (gpt-4o-mini) -> PatternObservationRepo, idempotently. Nothing
+  # is enqueued until custom.patternCapture.mode turns capture on for the
+  # stage. See docs/reflection-room-v1_1/CAPTURE_PIPELINE.md.
+  patternCapture:
+    handler: src/app/jobs/pattern_capture_job.lambda_handler
+    description: Reflection Room pattern extraction from saved chat turns
+    # Worst case per record: 2 extractor attempts x 15s + backoff + DDB, and
+    # a batch runs its records in parallel. Queue VisibilityTimeout is 6x.
+    timeout: 120
+    memorySize: 512
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt: [ PatternCaptureQueue, Arn ]
+          batchSize: 5
+          maximumBatchingWindow: 5
+          # Only failed records are retried (see pattern_capture_job.py).
+          functionResponseType: ReportBatchItemFailures
+          # At most 2 consumers at once: bounds OpenAI rate/cost and DDB
+          # write bursts. Chat replies never wait on this.
+          maximumConcurrency: 2
 
 resources:
   # Stage-level throttling for the HTTP API. Serverless Framework creates the
@@ -1646,6 +1692,89 @@ resources:
         AlarmActions:
           - Ref: OpsAlertTopic
 
+    # ---- Reflection Room V1.1 capture pipeline -------------------------
+    # Queue bodies carry ids only (no chat text); SSE anyway.
+    PatternCaptureDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:custom.names.SQS_PATTERN_CAPTURE_DLQ}
+        MessageRetentionPeriod: 1209600  # 14 days to inspect and redrive
+        SqsManagedSseEnabled: true
+
+    PatternCaptureQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:custom.names.SQS_PATTERN_CAPTURE_QUEUE}
+        # >= 6x the patternCapture function timeout (120s).
+        VisibilityTimeout: 720
+        MessageRetentionPeriod: 345600  # 4 days
+        SqsManagedSseEnabled: true
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt: [ PatternCaptureDLQ, Arn ]
+          # Extraction failures (OpenAI outage, malformed output) retry a few
+          # times, then park in the DLQ for redrive.
+          maxReceiveCount: 3
+
+    # Capture switch: off | testers | all. Value comes from
+    # custom.patternCapture.mode for the stage (default off). Read at runtime
+    # by services/patterns/capture/mode.py, cached for 5 minutes.
+    PatternCaptureModeParameter:
+      Type: AWS::SSM::Parameter
+      Properties:
+        Name: /mirror-collective/${self:provider.stage}/reflection-room/capture-mode
+        Type: String
+        Value: ${self:custom.patternCapture.modeForStage}
+        AllowedPattern: ^(off|testers|all)$
+        Description: >-
+          Reflection Room chat capture. off = nothing enqueued; testers = only
+          users who can see Reflection Room; all = every saved user chat turn.
+
+    # Anything in the DLQ is a chat turn whose patterns were never extracted.
+    PatternCaptureDLQAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-pattern-capture-dlq
+        AlarmDescription: >-
+          Reflection Room capture messages reached the DLQ after 3 attempts.
+          Check patternCapture logs (OpenAI failures first), fix, then redrive
+          - see docs/reflection-room-v1_1/CAPTURE_PIPELINE.md.
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions:
+          - Name: QueueName
+            Value: ${self:custom.names.SQS_PATTERN_CAPTURE_DLQ}
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # The consumer is stuck or far behind (records waiting > 15 minutes).
+    PatternCaptureBacklogAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-pattern-capture-backlog
+        AlarmDescription: >-
+          Oldest Reflection Room capture message is over 15 minutes old.
+          The patternCapture consumer is failing or throttled.
+        Namespace: AWS/SQS
+        MetricName: ApproximateAgeOfOldestMessage
+        Dimensions:
+          - Name: QueueName
+            Value: ${self:custom.names.SQS_PATTERN_CAPTURE_QUEUE}
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 2
+        Threshold: 900
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
     # Ops notifications. Subscriptions are added out of band (email/Slack)
     # so an address does not have to live in the repo.
     OpsAlertTopic:
@@ -1691,6 +1820,21 @@ custom:
     DYNAMODB_PRACTICE_RECORDS_TABLE: ${self:service}-practice-records-${self:provider.stage}
     DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
     DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}
+    # Reflection Room V1.1 capture queue (+ its DLQ, not read by code)
+    SQS_PATTERN_CAPTURE_QUEUE: ${self:service}-pattern-capture-${self:provider.stage}
+    SQS_PATTERN_CAPTURE_DLQ: ${self:service}-pattern-capture-dlq-${self:provider.stage}
+  # Reflection Room V1.1 chat capture switch, per stage: 'off' | 'testers' |
+  # 'all'. Deployed into the SSM parameter PatternCaptureModeParameter (not
+  # the Lambda environment, which is at its 4 KB limit). A stage not listed
+  # here is 'off'. Quote the values: bare off is a YAML boolean.
+  # To turn on: change the stage's value, deploy. Emergency kill switch: set
+  # the parameter to off in the SSM console (takes effect within 5 minutes;
+  # set it here too so the next deploy matches).
+  patternCapture:
+    mode:
+      staging: 'off'
+      production-v2: 'off'
+    modeForStage: ${self:custom.patternCapture.mode.${self:provider.stage}, 'off'}
   pythonRequirements:
     # Strip *.pyc, __pycache__, dist-info and bundled tests out of the
     # vendored dependencies.

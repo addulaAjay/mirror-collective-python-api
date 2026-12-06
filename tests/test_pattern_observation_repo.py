@@ -164,3 +164,31 @@ async def test_rejects_out_of_range_values():
         ObservationRecord(
             **{**_obs().model_dump(), "evidence_start": 9, "evidence_end": 3}
         )
+
+
+# ── account erasure (handoff §14 "User edits deletes or resets") ─────────
+
+
+async def test_erase_user_removes_rows_and_blocks_late_results(repo):
+    await repo.save_source_result(_src(), [_obs()])
+    await repo.save_source_result(_src(user="u2"), [_obs(user="u2")])
+
+    removed = await repo.erase_user("u1")
+
+    assert removed == 2  # observation + source marker
+    assert await repo.is_user_erased("u1") is True
+    assert await repo.list_active_since("u1", AT - timedelta(days=30)) == []
+    # A result queued before the account was deleted arrives afterwards.
+    late = _src(source="msg_2")
+    assert await repo.save_source_result(late, [_obs(source="msg_2")]) is False
+    assert await repo.list_active_since("u1", AT - timedelta(days=30)) == []
+    # Other users are untouched.
+    assert await repo.is_user_erased("u2") is False
+    assert len(await repo.list_active_since("u2", AT - timedelta(days=30))) == 1
+
+
+async def test_erase_user_is_idempotent(repo):
+    await repo.save_source_result(_src(), [_obs()])
+    await repo.erase_user("u1")
+    assert await repo.erase_user("u1") == 0
+    assert await repo.is_user_erased("u1") is True

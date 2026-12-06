@@ -8,6 +8,8 @@ Storage rules enforced here:
   * deleting a source removes its observations and leaves a tombstone so a
     queued result can't resurrect it
   * an extraction error is recorded as a source marker, never as observations
+  * erasing a user (account deletion) removes every row and leaves a marker so
+    a result queued before the deletion can't write after it
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from botocore.exceptions import ClientError
 from ..core.exceptions import InternalServerError
 from ..core.resource_names import resource_name
 from ..models.pattern_observation import (
+    ERASED_SK,
     SOURCE_SUFFIX,
     TOMBSTONE_SUFFIX,
     ObservationRecord,
@@ -141,6 +144,11 @@ class PatternObservationRepo(_RepoBase):
             ):
                 raise ValueError("observation does not belong to this source version")
 
+        if await self.is_user_erased(source.user_id):
+            logger.info(
+                "pattern source %s: user erased; result ignored", source.source_id
+            )
+            return False
         rows = await self._source_rows(
             source.user_id, source.observed_at, source.source_id
         )
@@ -258,6 +266,31 @@ class PatternObservationRepo(_RepoBase):
             ]
         )
         return len(observations)
+
+    async def is_user_erased(self, user_id: str) -> bool:
+        rows = await self._query(Key("user_id").eq(user_id) & Key("sk").eq(ERASED_SK))
+        return bool(rows)
+
+    async def erase_user(self, user_id: str) -> int:
+        """Account deletion: remove every row and block late queued results.
+
+        Returns the number of rows removed (the erasure marker itself is not
+        counted, so a second call returns 0).
+        """
+        rows = await self._query(Key("user_id").eq(user_id))
+        doomed = [r["sk"] for r in rows if r["sk"] != ERASED_SK]
+        await self._delete_keys(user_id, doomed)
+        await self._put_all(
+            [
+                {
+                    "user_id": user_id,
+                    "sk": ERASED_SK,
+                    "kind": "erased",
+                    "erased_at": format_ts(datetime.now(timezone.utc)),
+                }
+            ]
+        )
+        return len(doomed)
 
     async def delete_for_user(self, user_id: str) -> int:
         """Account deletion: remove every row for the user."""

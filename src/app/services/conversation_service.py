@@ -14,6 +14,7 @@ from ..core.exceptions import InternalServerError, NotFoundError, ValidationErro
 from ..models.conversation import Conversation, ConversationMessage, ConversationSummary
 from ..services.dynamodb_service import get_dynamodb_service
 from ..services.openai_service import ChatMessage
+from ..services.patterns.capture.erasure import erase_conversation_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -491,6 +492,10 @@ class ConversationService:
             # Validate inputs and verify ownership
             await self.get_conversation(conversation_id, user_id)
 
+            # Read the turns first: once deleted, their ids and timestamps
+            # (the keys of any derived pattern evidence) are gone.
+            messages = await self._all_messages(conversation_id.strip())
+
             success = await self.dynamodb_service.delete_conversation(
                 conversation_id.strip(), user_id.strip()
             )
@@ -499,6 +504,9 @@ class ConversationService:
                 logger.info(
                     f"Deleted conversation {conversation_id} for user {user_id}"
                 )
+                # Reflection Room evidence derived from these turns (§14).
+                # Never raises; failures are logged for out-of-band cleanup.
+                await erase_conversation_evidence(user_id.strip(), messages)
 
             return success
 
@@ -507,6 +515,17 @@ class ConversationService:
         except Exception as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return False
+
+    async def _all_messages(self, conversation_id: str) -> List[ConversationMessage]:
+        messages: List[ConversationMessage] = []
+        next_key: Optional[Dict[str, Any]] = None
+        while True:
+            page, next_key = await self.dynamodb_service.get_conversation_messages(
+                conversation_id, last_evaluated_key=next_key
+            )
+            messages.extend(page)
+            if not next_key:
+                return messages
 
     async def get_ai_context(
         self,

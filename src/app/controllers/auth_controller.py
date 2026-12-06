@@ -26,6 +26,7 @@ from ..core.log_sanitize import mask_email
 from ..services.cognito_service import get_cognito_service
 from ..services.dynamodb_service import get_dynamodb_service
 from ..services.echo_service import get_echo_service
+from ..services.patterns.capture.erasure import erase_user_evidence
 from ..services.user_linking_service import UserLinkingService
 from ..services.user_service import UserService
 
@@ -400,5 +401,10 @@ class AuthController:
                 f"({e}). The account is inaccessible as intended; the row needs "
                 "removing out of band."
             )
+
+        # Reflection Room evidence derived from the user's chat (handoff §14).
+        # Best-effort like the profile: access is already gone, and a failure
+        # is logged with the id for out-of-band cleanup.
+        await erase_user_evidence(user_id)
 
         return GeneralApiResponse(success=True, message="Account deleted successfully")

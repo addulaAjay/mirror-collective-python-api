@@ -1,0 +1,263 @@
+"""Capture consumer: saved chat turn -> extractor -> observation store.
+
+Handoff §4 / §13: extraction reads the SAVED source (never queue text), counts
+only evidence in the new source, replay adds nothing, an extraction failure is
+a processing error (not a zero observation), and a deleted source or erased
+account can't be resurrected by a late result.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from src.app.repositories.pattern_observation_repo import PatternObservationRepo
+from src.app.services.patterns.capture.message import CaptureMessage
+from src.app.services.patterns.capture.processor import (
+    CaptureProcessor,
+    CaptureRetryableError,
+)
+from src.app.services.patterns.capture.source_reader import ChatSourceReader
+from src.app.services.patterns.extractor import ExtractorSettings, PatternExtractor
+from tests._fakes.fake_dynamodb import FakeAioSession, FakeTable
+
+pytestmark = pytest.mark.asyncio
+
+OBS_TABLE = "obs-test"
+MSG_TABLE = "messages-test"
+CONV_TABLE = "conversations-test"
+
+TEXT = (
+    "Every request feels like one more thing piled on top. I’m overwhelmed, "
+    "and I’m struggling to work out what to do first today."
+)
+TS = "2026-09-28T12:00:00.123456Z"
+EARLIER = "2026-09-28T11:59:00.000000Z"
+
+OVERWHELM = {
+    "loop_family": "overwhelm",
+    "raw_level": 3,
+    "confidence": 0.93,
+    "evidence_quote": TEXT,
+    "pattern_tags": ["overload"],
+    "rationale": "Multiple demands",
+    "time_frame": "current",
+    "voice": "first_person",
+}
+
+
+@pytest.fixture
+def tables(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DYNAMODB_PATTERN_OBSERVATIONS_TABLE", OBS_TABLE)
+    monkeypatch.setenv("DYNAMODB_MESSAGES_TABLE", MSG_TABLE)
+    monkeypatch.setenv("DYNAMODB_CONVERSATIONS_TABLE", CONV_TABLE)
+    t = {
+        OBS_TABLE: FakeTable(primary_key=["user_id", "sk"]),
+        MSG_TABLE: FakeTable(primary_key=["conversation_id", "timestamp"]),
+        CONV_TABLE: FakeTable(primary_key=["conversation_id", "user_id"]),
+    }
+    return t
+
+
+@pytest.fixture
+def session(tables):
+    return FakeAioSession(tables)
+
+
+@pytest.fixture
+def repo(session) -> PatternObservationRepo:
+    return PatternObservationRepo(session=session)
+
+
+def _openai(*payloads: Any) -> MagicMock:
+    svc = MagicMock()
+    svc.send_with_overrides_async = AsyncMock(side_effect=list(payloads))
+    return svc
+
+
+def _payload(*observations: dict) -> str:
+    return json.dumps({"observations": list(observations)})
+
+
+async def _no_sleep(_s: float) -> None:
+    return None
+
+
+def _processor(session, repo, openai) -> CaptureProcessor:
+    extractor = PatternExtractor(
+        openai,
+        settings=ExtractorSettings(max_attempts=1),
+        sleep=_no_sleep,
+        excluded_tags=frozenset(),
+    )
+    return CaptureProcessor(
+        reader=ChatSourceReader(session=session), repo=repo, extractor=extractor
+    )
+
+
+async def _seed(tables, *, role="user", owner="u1", ts=TS, mid="m1", text=TEXT):
+    await tables[CONV_TABLE].put_item(
+        Item={"conversation_id": "c1", "user_id": owner, "title": "t"}
+    )
+    await tables[MSG_TABLE].put_item(
+        Item={
+            "conversation_id": "c1",
+            "timestamp": ts,
+            "message_id": mid,
+            "role": role,
+            "content": text,
+        }
+    )
+
+
+def _msg(user="u1", mid="m1", ts=TS, version=1) -> CaptureMessage:
+    return CaptureMessage.for_chat_turn(
+        user_id=user,
+        conversation_id="c1",
+        message_id=mid,
+        message_ts=ts,
+        source_version=version,
+    )
+
+
+async def _active(repo, user="u1"):
+    msg = _msg()
+    return await repo.list_active_since(user, msg.observed_at - timedelta(days=1))
+
+
+async def test_saved_turn_becomes_an_observation_with_context(tables, session, repo):
+    await _seed(tables, ts=EARLIER, mid="m0", text="I had a long week.")
+    await _seed(tables)
+    openai = _openai(_payload(OVERWHELM))
+
+    outcome = await _processor(session, repo, openai).process(_msg())
+
+    assert outcome.status == "stored"
+    assert outcome.observations == 1
+    rows = await _active(repo)
+    assert [(r.source_id, r.loop_family, r.raw_level) for r in rows] == [
+        ("m1", "overwhelm", 3)
+    ]
+    assert rows[0].observed_at == _msg().observed_at
+    # The extractor saw the saved text and the earlier turn as context only.
+    sent = openai.send_with_overrides_async.call_args.kwargs["messages"][1].content
+    assert TEXT in sent and "I had a long week." in sent
+
+
+async def test_replay_reuses_the_accepted_result(tables, session, repo):
+    await _seed(tables)
+    openai = _openai(_payload(OVERWHELM))
+    processor = _processor(session, repo, openai)
+
+    await processor.process(_msg())
+    outcome = await processor.process(_msg())
+
+    assert outcome.status == "replayed"
+    assert openai.send_with_overrides_async.await_count == 1
+    assert len(await _active(repo)) == 1
+
+
+async def test_deleted_message_removes_evidence_and_blocks_late_result(
+    tables, session, repo
+):
+    await _seed(tables)
+    processor = _processor(session, repo, _openai(_payload(OVERWHELM)))
+    await processor.process(_msg())
+
+    await tables[MSG_TABLE].delete_item(Key={"conversation_id": "c1", "timestamp": TS})
+    outcome = await processor.process(_msg())
+
+    assert outcome.status == "deleted"
+    assert await _active(repo) == []
+    # A slower duplicate of the original result cannot bring it back.
+    msg = _msg()
+    assert (
+        await repo.get_source("u1", msg.observed_at, "m1", 1) is None
+    ), "source marker removed with the evidence"
+
+
+async def test_message_in_someone_elses_conversation_is_not_read(tables, session, repo):
+    await _seed(tables, owner="someone-else")
+    openai = _openai(_payload(OVERWHELM))
+
+    outcome = await _processor(session, repo, openai).process(_msg())
+
+    assert outcome.status == "deleted"
+    openai.send_with_overrides_async.assert_not_awaited()
+    assert await _active(repo) == []
+
+
+async def test_message_id_mismatch_is_treated_as_missing(tables, session, repo):
+    await _seed(tables, mid="other")
+    openai = _openai(_payload(OVERWHELM))
+    outcome = await _processor(session, repo, openai).process(_msg())
+    assert outcome.status == "deleted"
+    openai.send_with_overrides_async.assert_not_awaited()
+
+
+async def test_assistant_turns_are_never_evidence(tables, session, repo):
+    await _seed(tables, role="assistant")
+    openai = _openai(_payload(OVERWHELM))
+    outcome = await _processor(session, repo, openai).process(_msg())
+    assert outcome.status == "skipped"
+    openai.send_with_overrides_async.assert_not_awaited()
+
+
+async def test_stale_event_for_an_edited_message_is_skipped(tables, session, repo):
+    await _seed(tables)
+    await tables[MSG_TABLE].update_item(
+        Key={"conversation_id": "c1", "timestamp": TS},
+        UpdateExpression="SET version = :v",
+        ExpressionAttributeValues={":v": 2},
+    )
+    openai = _openai(_payload(OVERWHELM))
+    outcome = await _processor(session, repo, openai).process(_msg(version=1))
+    assert outcome.status == "skipped"
+    openai.send_with_overrides_async.assert_not_awaited()
+
+
+async def test_extraction_failure_is_recorded_and_retried(tables, session, repo):
+    await _seed(tables)
+    processor = _processor(session, repo, _openai(RuntimeError("down")))
+
+    with pytest.raises(CaptureRetryableError):
+        await processor.process(_msg())
+
+    msg = _msg()
+    marker = await repo.get_source("u1", msg.observed_at, "m1", 1)
+    assert marker is not None and marker.status == "error"
+    assert await _active(repo) == []  # never a zero-strength observation
+
+    retry = _processor(session, repo, _openai(_payload(OVERWHELM)))
+    assert (await retry.process(msg)).status == "stored"
+    assert len(await _active(repo)) == 1
+
+
+async def test_erased_user_gets_no_new_evidence(tables, session, repo):
+    await _seed(tables)
+    await repo.erase_user("u1")
+    outcome = await _processor(session, repo, _openai(_payload(OVERWHELM))).process(
+        _msg()
+    )
+    assert outcome.status == "ignored"
+    assert await _active(repo) == []
+
+
+async def test_failure_for_a_source_deleted_mid_flight_is_not_retried(
+    tables, session, repo
+):
+    await _seed(tables)
+    msg = _msg()
+
+    class DeletingOpenAI:
+        async def send_with_overrides_async(self, **_kw):
+            await repo.delete_source("u1", msg.observed_at, "m1")
+            raise RuntimeError("down")
+
+    outcome = await _processor(session, repo, DeletingOpenAI()).process(msg)
+    assert outcome.status == "ignored"
+    assert await _active(repo) == []
