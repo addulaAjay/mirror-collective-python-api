@@ -315,3 +315,73 @@ async def test_queries_are_strongly_consistent(repo, table):
     await repo.save_source_result(_src(), [_obs()])
     queries = [kw for name, kw in table.read_calls if name == "query"]
     assert queries and all(kw.get("ConsistentRead") is True for kw in queries)
+
+
+# ── B6 read paths over B4 deletion markers (final review issue 1) ──────────
+
+
+def _marker_rows(table):
+    """A tombstone for a deleted source and the account-erasure marker."""
+    from src.app.models.pattern_observation import (
+        ERASED_SK,
+        TOMBSTONE_SUFFIX,
+        source_prefix,
+    )
+
+    tombstone = source_prefix(AT, "msg_gone") + TOMBSTONE_SUFFIX
+    table._items[("u1", tombstone)] = {
+        "user_id": "u1",
+        "sk": tombstone,
+        "kind": "tombstone",
+        "deleted_at": "2026-09-28T12:00:05.000000Z",
+    }
+    table._items[("u1", ERASED_SK)] = {
+        "user_id": "u1",
+        "sk": ERASED_SK,
+        "kind": "erased",
+        "erased_at": "2026-09-28T12:00:06.000000Z",
+    }
+
+
+async def test_load_window_ignores_tombstone_and_erased_rows(repo, table):
+    _marker_rows(table)
+    window = await repo.load_window("u1", AT - timedelta(days=14))
+    assert window.observations == ()
+    assert window.sources == ()
+
+
+async def test_load_window_after_delete_and_erase_returns_no_observations(repo):
+    await repo.save_source_result(_src(), [_obs()])
+    await repo.save_source_result(
+        _src(source="msg_2", at=AT + timedelta(minutes=1)),
+        [_obs(source="msg_2", at=AT + timedelta(minutes=1))],
+    )
+    await repo.delete_source("u1", AT, "msg_1")
+    await repo.erase_user("u1")
+    window = await repo.load_window("u1", AT - timedelta(days=14))
+    assert window.observations == ()
+    assert window.sources == ()
+
+
+async def test_load_window_reads_strongly_consistent(repo, table):
+    await repo.load_window("u1", AT - timedelta(days=14))
+    assert table.read_calls
+    assert all(kw.get("ConsistentRead") is True for _, kw in table.read_calls)
+
+
+async def test_latest_observation_before_reads_strongly_consistent(repo, table):
+    await repo.save_source_result(_src(), [_obs()])
+    table.read_calls.clear()
+    found = await repo.latest_observation_before("u1", AT + timedelta(days=30), 0.5)
+    assert found is not None and found.source_id == "msg_1"
+    assert table.read_calls
+    assert all(kw.get("ConsistentRead") is True for _, kw in table.read_calls)
+
+
+async def test_latest_observation_before_skips_marker_rows(repo, table):
+    await repo.save_source_result(_src(), [_obs()])
+    await repo.delete_source("u1", AT, "msg_1")
+    _marker_rows(table)
+    assert (
+        await repo.latest_observation_before("u1", AT + timedelta(days=30), 0.0) is None
+    )

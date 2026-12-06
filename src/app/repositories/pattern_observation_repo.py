@@ -255,12 +255,16 @@ class PatternObservationRepo(_RepoBase):
         Used only to tell "stale" from "no evidence" once everything has aged
         out of the scoring window. Pages newest-first and stops at the first
         match, so it reads a handful of rows rather than the user's history.
+        Tombstones and the erasure marker are not observations and are
+        skipped; the read is strongly consistent like ``_query`` so a source
+        deleted a moment ago is never reported as stale evidence.
         """
         kwargs: Dict[str, Any] = {
             "KeyConditionExpression": Key("user_id").eq(user_id)
             & Key("sk").lt(format_ts(before)),
             "ScanIndexForward": False,
             "Limit": _LOOKBACK_PAGE,
+            "ConsistentRead": True,
         }
         try:
             async with self.session.resource(
