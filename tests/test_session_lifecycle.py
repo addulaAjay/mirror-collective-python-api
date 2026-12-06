@@ -12,7 +12,6 @@ from src.app.services.reflection.session_lifecycle import (
     compute_session_window,
     is_active,
     iso,
-    next_midnight_in_tz,
     parse_iso,
     resolve_user_tz,
 )
@@ -37,37 +36,22 @@ class TestResolveUserTz:
         assert DEFAULT_TZ_FALLBACK == "America/New_York"
 
 
-class TestNextMidnightInTz:
-    def test_la_at_11pm_utc_yields_4am_utc_tomorrow(self):
-        # 23:00 UTC on 2026-05-03 = 16:00 PDT same day → next LA midnight is
-        # 2026-05-04 00:00 PDT = 2026-05-04 07:00 UTC.
-        now = datetime(2026, 5, 3, 23, 0, 0, tzinfo=timezone.utc)
-        midnight = next_midnight_in_tz(now, "America/Los_Angeles")
-        assert midnight == datetime(2026, 5, 4, 7, 0, 0, tzinfo=timezone.utc)
-
-    def test_ny_at_11pm_utc_yields_4am_utc_next_day(self):
-        # 23:00 UTC = 19:00 EDT same day → next NY midnight = 04:00 UTC tomorrow.
-        now = datetime(2026, 5, 3, 23, 0, 0, tzinfo=timezone.utc)
-        midnight = next_midnight_in_tz(now, "America/New_York")
-        assert midnight == datetime(2026, 5, 4, 4, 0, 0, tzinfo=timezone.utc)
-
-    def test_tokyo_at_03_00_utc_yields_15_00_utc(self):
-        # 03:00 UTC = 12:00 JST → next Tokyo midnight = 15:00 UTC same day.
-        now = datetime(2026, 5, 3, 3, 0, 0, tzinfo=timezone.utc)
-        midnight = next_midnight_in_tz(now, "Asia/Tokyo")
-        assert midnight == datetime(2026, 5, 3, 15, 0, 0, tzinfo=timezone.utc)
-
-
 class TestComputeSessionWindow:
     def test_returns_iso_pair_and_30d_ttl(self):
         now = datetime(2026, 5, 3, 16, 0, 0, tzinfo=timezone.utc)
         created, expires, ttl = compute_session_window("America/New_York", now)
         assert created == "2026-05-03T16:00:00Z"
-        # Next NY midnight after 16:00 UTC (= 12:00 EDT) → next 04:00 UTC.
-        assert expires == "2026-05-04T04:00:00Z"
+        # Handoff V1.1 §8: the motif session expires 24h after assignment.
+        assert expires == "2026-05-04T16:00:00Z"
         # 30d from now in epoch
         expected_ttl = int((now + timedelta(days=30)).timestamp())
         assert ttl == expected_ttl
+
+    @pytest.mark.parametrize("tz", ["America/Los_Angeles", "Asia/Tokyo", "UTC"])
+    def test_window_is_24h_whatever_the_timezone(self, tz: str):
+        now = datetime(2026, 5, 3, 23, 30, 0, tzinfo=timezone.utc)
+        created, expires, _ = compute_session_window(tz, now)
+        assert parse_iso(expires) - parse_iso(created) == timedelta(hours=24)
 
 
 class TestIsActive:

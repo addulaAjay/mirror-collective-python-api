@@ -1,8 +1,8 @@
 """Domain model for ``mc_reflection_sessions`` (spec §3.1).
 
-Session lifetime is until next midnight in the user's IANA timezone (or
-``REFLECTION_DEFAULT_USER_TZ`` if unknown). The ``expires_at`` field is set
-at creation; mid-day midnight crossings do **not** slide it forward.
+A session lasts 24 hours from assignment (handoff V1.1 §8). ``expires_at`` is
+set at creation and is not slid forward when the session is reused; a retake
+with different answers creates a new session.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ class ReflectionSession:
 
     # Session lifetime (spec §3.1 + §6.1).
     user_tz: str = "America/New_York"
-    expires_at: str = ""  # ISO of next-midnight in user_tz
+    expires_at: str = ""  # ISO, created_at + 24h
 
     # Bookkeeping.
     created_at: str = field(default_factory=_utcnow_iso)

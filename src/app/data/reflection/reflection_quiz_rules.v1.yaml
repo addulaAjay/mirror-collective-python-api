@@ -46,13 +46,15 @@ questions:
       presence: [flow, reflection]
 tie_break:
   use_q3: true
-  allow_user_override: true
+  # Handoff V1.1 §8: ties are broken automatically (Q3, then alphabetical);
+  # there is no manual motif override.
+  allow_user_override: false
 session:
-  # Session lifetime: until next midnight in user's IANA timezone.
-  # If no user_tz available, fall back to default_tz.
+  # Session lifetime: 24h from assignment (handoff V1.1 §8).
+  # default_tz is recorded on the session when no X-User-Timezone is sent.
   default_tz: "America/New_York"
   # On quiz submission within an active session (now < expires_at):
   #   - Same answers → reuse session (motif + loops untouched)
-  #   - Different answers → overwrite (new motif, reseed loops)
+  #   - Different answers → new session with its own 24h window (Recalibrate)
   # On quiz submission after session expiry (now >= expires_at):
   #   - Always create new session

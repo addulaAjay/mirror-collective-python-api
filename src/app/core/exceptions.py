@@ -220,8 +220,8 @@ class ConfigLoadError(BaseAPIException):
 
 
 class SessionExpired(BaseAPIException):
-    """Raised when the user's reflection session has expired (past midnight in
-    user_tz). FE should render the 'take the quiz' affordance.
+    """Raised when the user's reflection session has expired (24h after
+    assignment). FE should render the 'take the quiz' affordance.
 
     Distinguished from ``NotFoundError`` so clients can switch on errorCode:
       * ``SESSION_EXPIRED`` (this) — user had a session that aged out
