@@ -1253,6 +1253,58 @@ resources:
             Projection:
               ProjectionType: ALL
 
+
+    # ---- Silent-LLM-failure alarm -------------------------------------
+    # On 2026-11-20 the OpenAI key's organization became inaccessible and
+    # every model call returned 401 for ~4 hours. Nothing alerted: the
+    # orchestrator catches the failure and returns a templated fallback, so
+    # /chat answered 200 throughout and only /transcribe went 5xx. Error
+    # rates, API Gateway metrics and dashboards all looked healthy, and the
+    # outage was found only by reading log lines by hand.
+    #
+    # A metric filter over the application log is the only place this
+    # failure is visible, so that is where the alarm has to live.
+    OpenAIFailureMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        FilterPattern: '"OpenAI API async error"'
+        MetricTransformations:
+          - MetricName: OpenAIAuthFailures
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
+
+    OpenAIFailureAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-openai-failures
+        AlarmDescription: >-
+          OpenAI calls are failing. MirrorGPT still returns HTTP 200 with
+          templated fallback text, so this will NOT show up as an error rate.
+          Check the key's organization/billing first - see
+          openai_service.py and the 2026-11-20 invalid_organization incident.
+        Namespace: MirrorCollective
+        MetricName: OpenAIAuthFailures
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        # Absent data is the healthy state: no failures logged means no
+        # failures. Do not alarm on a quiet period.
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # Ops notifications. Subscriptions are added out of band (email/Slack)
+    # so an address does not have to live in the repo.
+    OpsAlertTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:service}-${self:provider.stage}-ops-alerts
+        DisplayName: Mirror Collective ops alerts
+
 plugins:
   - serverless-python-requirements
 
