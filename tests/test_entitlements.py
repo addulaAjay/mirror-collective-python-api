@@ -282,8 +282,15 @@ async def test_guard_blocks_paid_tier_when_subscription_expired():
         ),
         patch.object(
             ent._dynamodb,
-            "get_item",
-            AsyncMock(return_value={"expiry_date": _iso(timedelta(days=-1))}),
+            "query_items",
+            AsyncMock(
+                return_value=[
+                    {
+                        "subscription_id": "sub-1",
+                        "expiry_date": _iso(timedelta(days=-1)),
+                    }
+                ]
+            ),
         ),
     ):
         with pytest.raises(HTTPException) as exc:
@@ -311,13 +318,16 @@ async def test_guard_allows_active_autorenew_despite_stale_past_expiry():
         ),
         patch.object(
             ent._dynamodb,
-            "get_item",
+            "query_items",
             AsyncMock(
-                return_value={
-                    "status": "active",
-                    "auto_renew_enabled": True,
-                    "expiry_date": _iso(timedelta(days=-40)),  # stale, weeks old
-                }
+                return_value=[
+                    {
+                        "subscription_id": "sub-1",
+                        "status": "active",
+                        "auto_renew_enabled": True,
+                        "expiry_date": _iso(timedelta(days=-40)),  # stale
+                    }
+                ]
             ),
         ),
     ):
@@ -335,13 +345,16 @@ async def test_guard_blocks_cancelled_sub_past_expiry():
         ),
         patch.object(
             ent._dynamodb,
-            "get_item",
+            "query_items",
             AsyncMock(
-                return_value={
-                    "status": "active",
-                    "auto_renew_enabled": False,  # user cancelled
-                    "expiry_date": _iso(timedelta(days=-1)),
-                }
+                return_value=[
+                    {
+                        "subscription_id": "sub-1",
+                        "status": "active",
+                        "auto_renew_enabled": False,  # user cancelled
+                        "expiry_date": _iso(timedelta(days=-1)),
+                    }
+                ]
             ),
         ),
     ):

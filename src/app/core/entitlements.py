@@ -14,7 +14,7 @@ quota uploads return 507 with ``code`` ``"quota_exceeded"`` / ``"no_quota"``.
 import os
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Iterable, Optional, Union
 
 from fastapi import Depends, HTTPException, Request
 
@@ -174,6 +174,42 @@ def _trial_has_lapsed(expires_at: Optional[str]) -> bool:
     return end <= datetime.now(timezone.utc)
 
 
+def _subscription_is_live(item: Dict[str, Any], now: datetime) -> bool:
+    """True when one subscription record still grants access.
+
+    Live means either of:
+      * status "active" AND auto-renew on — a past expiry_date on such a row
+        is a late/reordered renewal webhook, not a lapse (pre-existing rule).
+      * an expiry_date in the future, whatever the status says.
+
+    Anything unreadable counts as not live; the caller fails open on the
+    absence of records, so a single malformed row cannot lock anyone out.
+    """
+    if item.get("status") == "active" and item.get("auto_renew_enabled"):
+        return True
+    expiry = item.get("expiry_date")
+    if not expiry:
+        return False
+    try:
+        end = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return False
+    return end > now
+
+
+def _any_subscription_live(items: Iterable[Dict[str, Any]], now: datetime) -> bool:
+    """True when ANY of a user's subscriptions still grants access.
+
+    Entitlement is a question about the user, not about one row.
+    profile.primary_subscription_id names only the most recently processed
+    purchase, which is not necessarily the one they are paying for: a second,
+    shorter purchase displaces the pointer and its expiry then locks out a
+    customer whose original subscription is still running (production,
+    2026-12-06).
+    """
+    return any(_subscription_is_live(item, now) for item in items)
+
+
 async def _paid_subscription_lapsed(profile: Any) -> bool:
     """True only when a paid subscription can be PROVEN expired.
 
@@ -189,13 +225,27 @@ async def _paid_subscription_lapsed(profile: Any) -> bool:
     user_id = getattr(profile, "user_id", None)
     if not sub_id or not user_id:
         return False
+
+    # Ask about the USER, not just the row primary_subscription_id names.
+    # That pointer tracks the most recently processed purchase, which is not
+    # necessarily the one granting access — a second, shorter purchase
+    # displaces it and then expires, locking out a customer whose original
+    # subscription is still running. Any live subscription means no lapse.
     try:
-        item = await _dynamodb.get_item(
+        all_subs = await _dynamodb.query_items(
             _SUBSCRIPTIONS_TABLE,
-            {"user_id": user_id, "subscription_id": sub_id},
+            "user_id = :uid",
+            {":uid": user_id},
         )
     except Exception:  # noqa: BLE001 — read failure must not lock out a user
         return False
+    if all_subs and _any_subscription_live(all_subs, datetime.now(timezone.utc)):
+        return False
+
+    item = next(
+        (s for s in all_subs if s.get("subscription_id") == sub_id),
+        None,
+    )
     if not item:
         return False
     # A record that still reads active AND is set to auto-renew is not a proven
