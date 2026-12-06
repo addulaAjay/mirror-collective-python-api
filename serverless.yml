@@ -1297,6 +1297,231 @@ resources:
         AlarmActions:
           - Ref: OpsAlertTopic
 
+    # ---- Baseline alarms ---------------------------------------------
+    # Before 2026-12-06 this account had ZERO CloudWatch alarms, which is how
+    # a four-hour total LLM outage went unnoticed. These cover the failures
+    # this system has actually produced, not a generic checklist. All publish
+    # to OpsAlertTopic and all treat missing data as healthy.
+
+    # Any unhandled exception in the API Lambda.
+    ApiLambdaErrorAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-api-errors
+        AlarmDescription: Unhandled exceptions in the API Lambda.
+        Namespace: AWS/Lambda
+        MetricName: Errors
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-api
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 5
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # The chat route runs p95 25-35s against a hard 30s API Gateway ceiling
+    # (see config.ts MIRROR_CHAT_TIMEOUT_MS and the two chained OpenAI calls),
+    # so it already lives on the edge of 504s. Alarm BEFORE the ceiling, not
+    # on the resulting errors.
+    ApiLambdaNearTimeoutAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-api-near-timeout
+        AlarmDescription: >-
+          API Lambda p95 duration is approaching the 30s API Gateway ceiling.
+          Requests past 30s die as 504 regardless of the Lambda timeout.
+        Namespace: AWS/Lambda
+        MetricName: Duration
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-api
+        ExtendedStatistic: p95
+        Period: 300
+        EvaluationPeriods: 2
+        Threshold: 25000
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    ApiLambdaThrottleAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-api-throttles
+        AlarmDescription: API Lambda is being throttled - concurrency exhausted.
+        Namespace: AWS/Lambda
+        MetricName: Throttles
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-api
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # Push registration silently breaks for a device when SNS refuses to
+    # recreate an endpoint it already holds (26 occurrences over 7 days to
+    # 2026-11-25, two users, zero notifications delivered to them). The user
+    # sees nothing; only this log line exists.
+    SnsEndpointFailureMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        FilterPattern: '"Failed to create SNS endpoint"'
+        MetricTransformations:
+          - MetricName: SnsEndpointFailures
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
+
+    SnsEndpointFailureAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-push-registration-failures
+        AlarmDescription: >-
+          Device push registration is failing. Affected users receive NO push
+          notifications and see no error. See sns_service.create_platform_endpoint.
+        Namespace: MirrorCollective
+        MetricName: SnsEndpointFailures
+        Statistic: Sum
+        Period: 900
+        EvaluationPeriods: 1
+        Threshold: 5
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # A paywall refusal is normal; a BURST of them is not. On 2026-12-06 a
+    # paying customer was locked out of every Echo Vault write because her
+    # profile pointed at a displaced, expired subscription. Threshold is set
+    # well above routine traffic and should be retuned once a baseline exists.
+    EntitlementDenialSpikeMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        FilterPattern: '"An active trial or subscription is required"'
+        MetricTransformations:
+          - MetricName: EntitlementDenials
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
+
+    EntitlementDenialSpikeAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-entitlement-denial-spike
+        AlarmDescription: >-
+          Unusual volume of Echo Vault entitlement refusals. Expected when
+          trials lapse; a spike can mean entitlement is wrong rather than the
+          users being unentitled.
+        Namespace: MirrorCollective
+        MetricName: EntitlementDenials
+        Statistic: Sum
+        Period: 900
+        EvaluationPeriods: 1
+        Threshold: 25
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # The cron jobs fail most silently of all: nobody is watching a 01:00 run,
+    # and echoReleaseScheduler failing means scheduled echoes never reach
+    # their recipients at all.
+    EchoReleaseSchedulerErrorAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-echo-release-scheduler-errors
+        AlarmDescription: >-
+          echoReleaseScheduler failed. Scheduled echoes are not being released
+          to recipients.
+        Namespace: AWS/Lambda
+        MetricName: Errors
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-echoReleaseScheduler
+        Statistic: Sum
+        Period: 3600
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    SoulPingDispatchErrorAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-soul-ping-dispatch-errors
+        AlarmDescription: soulPingDispatch failed - re-engagement pings not sent.
+        Namespace: AWS/Lambda
+        MetricName: Errors
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-soulPingDispatch
+        Statistic: Sum
+        Period: 3600
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    SubscriptionReconciliationErrorAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-subscription-reconciliation-errors
+        AlarmDescription: >-
+          subscriptionReconciliation failed - entitlement drift will go
+          uncorrected.
+        Namespace: AWS/Lambda
+        MetricName: Errors
+        Dimensions:
+          - Name: FunctionName
+            # NOT "subscriptionReconciliation": that default physical name is
+            # 69 chars on production-v2 and Lambda caps functionName at 64, so
+            # the function declares an explicit shortened name (see its
+            # definition above). An alarm on the long name would watch a
+            # function that does not exist and never fire.
+            Value: ${self:service}-${self:provider.stage}-subscriptionRecon
+        Statistic: Sum
+        Period: 86400
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    TrialExpirationCheckErrorAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-trial-expiration-check-errors
+        AlarmDescription: trialExpirationCheck failed - lapsed trials keep access.
+        Namespace: AWS/Lambda
+        MetricName: Errors
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-trialExpirationCheck
+        Statistic: Sum
+        Period: 86400
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
     # Ops notifications. Subscriptions are added out of band (email/Slack)
     # so an address does not have to live in the repo.
     OpsAlertTopic:
