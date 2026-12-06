@@ -43,6 +43,7 @@ _PATTERNS: Mapping[str, str] = MappingProxyType(
         "DYNAMODB_SUBSCRIPTION_EVENTS_TABLE": "{service}-subscription-events-{stage}",
         "DYNAMODB_REFLECTION_SESSIONS_TABLE": "{service}-reflection-sessions-{stage}",
         "DYNAMODB_ECHO_LOOP_STATE_TABLE": "{service}-echo-loop-state-{stage}",
+        "DYNAMODB_PATTERN_OBSERVATIONS_TABLE": "{service}-pattern-observations-{stage}",
         "DYNAMODB_PRACTICE_COMPLETIONS_TABLE": (
             "{service}-practice-completions-{stage}"
         ),

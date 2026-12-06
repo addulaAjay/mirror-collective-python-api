@@ -22,6 +22,10 @@ LIVE_PRODUCTION_V2 = {
     "DYNAMODB_DEVICE_TOKENS_TABLE": f"{SERVICE}-device-tokens-production-v2",
     "DYNAMODB_ECHOES_TABLE": f"{SERVICE}-echoes-production-v2",
     "DYNAMODB_ECHO_LOOP_STATE_TABLE": f"{SERVICE}-echo-loop-state-production-v2",
+    # Reflection Room V1.1 — not yet deployed; added with its table.
+    "DYNAMODB_PATTERN_OBSERVATIONS_TABLE": (
+        f"{SERVICE}-pattern-observations-production-v2"
+    ),
     "DYNAMODB_GUARDIANS_TABLE": f"{SERVICE}-guardians-production-v2",
     "DYNAMODB_IDEMPOTENCY_TABLE": f"{SERVICE}-idempotency-production-v2",
     "DYNAMODB_LIFE_ANCHORS_TABLE": f"{SERVICE}-life-anchors-production-v2",

@@ -208,6 +208,7 @@ provider:
               - - Fn::GetAtt: [ ReflectionSessionsTable, Arn ]
                 - 'index/*'
             - Fn::GetAtt: [ EchoLoopStateTable, Arn ]
+            - Fn::GetAtt: [ PatternObservationsTable, Arn ]
             - Fn::GetAtt: [ PracticeCompletionsTable, Arn ]
             - Fn::Join:
               - '/'
@@ -1198,6 +1199,29 @@ resources:
           - AttributeName: loop_id
             KeyType: RANGE
 
+    # mc_pattern_observations (Reflection Room V1.1, handoff §4/§13).
+    # PK=user_id, SK="<observed_at>#<source_id>#<version>#<family|~source>"
+    # or "<observed_at>#<source_id>#~deleted". Spans only; no user text.
+    PatternObservationsTable:
+      Type: AWS::DynamoDB::Table
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
+      Properties:
+        TableName: ${self:custom.names.DYNAMODB_PATTERN_OBSERVATIONS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        AttributeDefinitions:
+          - AttributeName: user_id
+            AttributeType: S
+          - AttributeName: sk
+            AttributeType: S
+        KeySchema:
+          - AttributeName: user_id
+            KeyType: HASH
+          - AttributeName: sk
+            KeyType: RANGE
+
     # mc_practice_completions: per-user completion log.
     # PK=user_id, SK=completion_id (sortable "<ts_iso>#<uuid>").
     # GSI by practice_id+completed_at for cooldown lookup.
@@ -1601,6 +1625,8 @@ custom:
     DYNAMODB_SUBSCRIPTION_EVENTS_TABLE: ${self:service}-subscription-events-${self:provider.stage}
     DYNAMODB_REFLECTION_SESSIONS_TABLE: ${self:service}-reflection-sessions-${self:provider.stage}
     DYNAMODB_ECHO_LOOP_STATE_TABLE: ${self:service}-echo-loop-state-${self:provider.stage}
+    # Reflection Room V1.1 — language-evidence observations (handoff §4)
+    DYNAMODB_PATTERN_OBSERVATIONS_TABLE: ${self:service}-pattern-observations-${self:provider.stage}
     DYNAMODB_PRACTICE_COMPLETIONS_TABLE: ${self:service}-practice-completions-${self:provider.stage}
     DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
     DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}

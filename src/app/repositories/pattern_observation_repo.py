@@ -1,0 +1,210 @@
+"""DynamoDB repo for ``mc_pattern_observations`` (handoff §4, §13).
+
+Storage rules enforced here:
+  * at most one observation per family per source version
+  * replaying the same source version rewrites identical rows (no new evidence)
+  * a newer version supersedes older ones; an older version arriving late is
+    ignored (returns False) and never overwrites the newer result
+  * deleting a source removes its observations and leaves a tombstone so a
+    queued result can't resurrect it
+  * an extraction error is recorded as a source marker, never as observations
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence
+
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
+
+from ..core.exceptions import InternalServerError
+from ..core.resource_names import resource_name
+from ..models.pattern_observation import (
+    SOURCE_SUFFIX,
+    TOMBSTONE_SUFFIX,
+    ObservationRecord,
+    SourceRecord,
+    format_ts,
+    source_prefix,
+    version_prefix,
+)
+from ._base import _RepoBase
+from ._serializers import from_ddb, to_ddb
+
+logger = logging.getLogger(__name__)
+
+_TABLE_KEY = "DYNAMODB_PATTERN_OBSERVATIONS_TABLE"
+_TABLE_LOCAL_DEFAULT = "mc_pattern_observations-development"
+
+
+def _version_of(sk: str) -> Optional[int]:
+    """Version from an observation/source sort key; None for a tombstone."""
+    parts = sk.split("#")
+    if len(parts) < 4:
+        return None
+    try:
+        return int(parts[2])
+    except ValueError:
+        return None
+
+
+class PatternObservationRepo(_RepoBase):
+    def __init__(self, session: Optional[Any] = None):
+        super().__init__(session=session)
+        self.table_name = resource_name(_TABLE_KEY, _TABLE_LOCAL_DEFAULT)
+
+    # ── low-level helpers ────────────────────────────────────────────────
+
+    async def _query(self, condition: Any) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                kwargs: Dict[str, Any] = {"KeyConditionExpression": condition}
+                while True:
+                    response = await table.query(**kwargs)
+                    items.extend(from_ddb(i) for i in response.get("Items") or [])
+                    last = response.get("LastEvaluatedKey")
+                    if not last:
+                        return items
+                    kwargs["ExclusiveStartKey"] = last
+        except ClientError as exc:
+            logger.error("DDB query error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to query pattern observations") from exc
+
+    async def _put_all(self, items: Sequence[Dict[str, Any]]) -> None:
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                for item in items:
+                    await table.put_item(Item=to_ddb(item))
+        except ClientError as exc:
+            logger.error("DDB put error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to write pattern observations") from exc
+
+    async def _delete_keys(self, user_id: str, sort_keys: Sequence[str]) -> None:
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                for sk in sort_keys:
+                    await table.delete_item(Key={"user_id": user_id, "sk": sk})
+        except ClientError as exc:
+            logger.error("DDB delete error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to delete pattern observations") from exc
+
+    async def _source_rows(
+        self, user_id: str, observed_at: datetime, source_id: str
+    ) -> List[Dict[str, Any]]:
+        prefix = source_prefix(observed_at, source_id)
+        return await self._query(
+            Key("user_id").eq(user_id) & Key("sk").begins_with(prefix)
+        )
+
+    # ── public API ───────────────────────────────────────────────────────
+
+    async def save_source_result(
+        self, source: SourceRecord, observations: Sequence[ObservationRecord]
+    ) -> bool:
+        """Persist one processed source version. Returns False if ignored.
+
+        Ignored when the source was deleted or a newer version already exists.
+        Observations are written before the source marker so a crash in
+        between leaves the source eligible for retry.
+        """
+        families = [o.loop_family for o in observations]
+        if len(set(families)) != len(families):
+            raise ValueError("at most one observation per family per source version")
+        for o in observations:
+            if (o.user_id, o.source_id, o.source_version, o.observed_at) != (
+                source.user_id,
+                source.source_id,
+                source.source_version,
+                source.observed_at,
+            ):
+                raise ValueError("observation does not belong to this source version")
+
+        rows = await self._source_rows(
+            source.user_id, source.observed_at, source.source_id
+        )
+        if any(r["sk"].endswith(TOMBSTONE_SUFFIX) for r in rows):
+            logger.info("pattern source %s deleted; result ignored", source.source_id)
+            return False
+        versions = [v for v in (_version_of(r["sk"]) for r in rows) if v is not None]
+        if versions and max(versions) > source.source_version:
+            logger.info(
+                "pattern source %s v%d superseded by v%d; result ignored",
+                source.source_id,
+                source.source_version,
+                max(versions),
+            )
+            return False
+
+        # Remove older versions and any stale rows of this version (a retry
+        # after an error, or a replay that now finds fewer families).
+        stale = [
+            r["sk"]
+            for r in rows
+            if (_version_of(r["sk"]) or 0) < source.source_version
+            or (
+                _version_of(r["sk"]) == source.source_version
+                and r["sk"] not in {o.sk for o in observations}
+                and not r["sk"].endswith(SOURCE_SUFFIX)
+            )
+        ]
+        await self._delete_keys(source.user_id, stale)
+        await self._put_all([o.to_item() for o in observations])
+        await self._put_all([source.to_item()])
+        return True
+
+    async def get_source(
+        self, user_id: str, observed_at: datetime, source_id: str, version: int
+    ) -> Optional[SourceRecord]:
+        sk = version_prefix(observed_at, source_id, version) + SOURCE_SUFFIX
+        rows = await self._query(Key("user_id").eq(user_id) & Key("sk").eq(sk))
+        return SourceRecord.from_item(rows[0]) if rows else None
+
+    async def list_active_since(
+        self, user_id: str, since: datetime
+    ) -> List[ObservationRecord]:
+        """Current observations with observed_at ≥ since, oldest first."""
+        rows = await self._query(
+            Key("user_id").eq(user_id) & Key("sk").gte(format_ts(since))
+        )
+        return [
+            ObservationRecord.from_item(r)
+            for r in rows
+            if r.get("kind") == "observation"
+        ]
+
+    async def delete_source(
+        self, user_id: str, observed_at: datetime, source_id: str
+    ) -> int:
+        """Remove a source's derived evidence; returns observations removed."""
+        rows = await self._source_rows(user_id, observed_at, source_id)
+        observations = [r["sk"] for r in rows if r.get("kind") == "observation"]
+        await self._delete_keys(user_id, [r["sk"] for r in rows])
+        await self._put_all(
+            [
+                {
+                    "user_id": user_id,
+                    "sk": source_prefix(observed_at, source_id) + TOMBSTONE_SUFFIX,
+                    "kind": "tombstone",
+                    "deleted_at": format_ts(datetime.now(timezone.utc)),
+                }
+            ]
+        )
+        return len(observations)
+
+    async def delete_for_user(self, user_id: str) -> int:
+        """Account deletion: remove every row for the user."""
+        rows = await self._query(Key("user_id").eq(user_id))
+        await self._delete_keys(user_id, [r["sk"] for r in rows])
+        return len(rows)
