@@ -182,10 +182,10 @@ class TestCompletePractice:
         # Snapshot in response reflects state delta.
         assert "snapshot" in data
         snapshot_loops = data["snapshot"]["loops"]
-        # pressure intensity reduced 0.74 → 0.64; tone flipped to softening.
+        # Handoff V1.1 §5: a helpful completion never changes pattern scores.
         pressure = next(l for l in snapshot_loops if l["loop_id"] == "pressure")
-        assert pressure["intensity_score"] == pytest.approx(0.64, abs=1e-3)
-        assert pressure["tone_state"] == "softening"
+        assert pressure["intensity_score"] == pytest.approx(0.74, abs=1e-3)
+        assert pressure["tone_state"] == "rising"
 
     def test_personalizer_records_helpfulness(self, client, repos):
         session = _seed_session(repos)
@@ -337,10 +337,10 @@ class TestUpdateHelpful:
             json={"helpful": True},
         )
         assert patch_response.status_code == 200
-        # State now reflects the drop.
+        # Handoff V1.1 §5: the vote never changes pattern scores.
         loop = asyncio.run(repos["loop_states"].get("test-user-123", "pressure"))
-        assert loop.intensity_score == pytest.approx(0.64, abs=1e-3)
-        assert loop.tone_state == "softening"
+        assert loop.intensity_score == pytest.approx(0.74, abs=1e-3)
+        assert loop.tone_state == "rising"
 
     def test_unknown_completion_id_returns_404(self, client):
         response = client.patch(
@@ -383,9 +383,9 @@ class TestCompleteIdempotency:
         assert second.status_code == 200
         # Exactly ONE completion row persisted (double submit deduped).
         assert len(fake_tables[COMPLETIONS]._items) == 1
-        # Exactly ONE cooldown applied: 0.74 → 0.64, not 0.54.
+        # Scores are untouched by completions (handoff V1.1 §5).
         loop = asyncio.run(repos["loop_states"].get("test-user-123", "pressure"))
-        assert loop.intensity_score == pytest.approx(0.64, abs=1e-3)
+        assert loop.intensity_score == pytest.approx(0.74, abs=1e-3)
 
     def test_retry_replays_identical_response(self, client, repos):
         session = _seed_session(repos)
@@ -452,7 +452,7 @@ class TestCompleteIdempotency:
         loop = asyncio.run(repos["loop_states"].get("test-user-123", "pressure"))
         assert loop.intensity_score == 0.74  # no cooldown yet
 
-        # Late helpful vote applies the deferred delta exactly once.
+        # Late helpful vote records feedback only; no score change.
         patch = client.patch(
             f"/api/practice/complete/{quote(completion_id, safe='')}/helpful",
             json={"helpful": True},
@@ -460,4 +460,4 @@ class TestCompleteIdempotency:
         assert patch.status_code == 200
         assert len(fake_tables[COMPLETIONS]._items) == 1  # still one row
         loop = asyncio.run(repos["loop_states"].get("test-user-123", "pressure"))
-        assert loop.intensity_score == pytest.approx(0.64, abs=1e-3)
+        assert loop.intensity_score == pytest.approx(0.74, abs=1e-3)

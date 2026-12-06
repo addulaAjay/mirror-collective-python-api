@@ -1,9 +1,11 @@
-"""Echo Snapshot V1 + Practice Recommendation routes.
+"""Reflection Room V1 practice recommendation routes (legacy).
 
 Routes:
-  GET  /echo/snapshot                — Phase 4 (this file)
-  POST /echo/recommend-practice      — Phase 5 (extended later)
-  POST /dev/echo/loop-state          — dev-only QA seeder (Phase 4)
+  POST /echo/recommend-practice      — V1, reads mc_echo_loop_state; replaced by
+                                       the rr-1.1 snapshot-based recommender (B7)
+  POST /dev/echo/loop-state          — dev-only QA seeder for the V1 recommender
+
+GET /echo/snapshot moved to ``echo_snapshot_routes.py`` (rr-1.1 contract).
 
 Filename ``echo_v1_routes.py`` avoids colliding with the existing
 ``echo_routes.py`` (Echo Vault). Mounted at ``/api`` prefix in handler.py.
@@ -16,24 +18,18 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, confloat, conint
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, confloat, conint
 
-from ..core.exceptions import AllCandidatesFiltered, FallbackOnCooldown
 from ..core.security import get_current_user
 from ..models.echo_loop_state import EchoLoopState
 from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
 from ..repositories.practice_completion_repo import PracticeCompletionRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
 from ..repositories.user_personalization_repo import UserPersonalizationRepo
-from ..services.echo.snapshot_service import V1_SUPPORTED_LOOPS, build_snapshot
+from ..services.echo.snapshot_service import V1_SUPPORTED_LOOPS
 from ..services.practice.recommender import recommend
-from ..services.telemetry.reflection_events import (
-    EVENT_ECHO_SIGNATURE_VIEW,
-    TelemetryEmitter,
-    get_default_emitter,
-    hash_user_id,
-)
+from ..services.telemetry.reflection_events import TelemetryEmitter, get_default_emitter
 
 logger = logging.getLogger(__name__)
 
@@ -55,34 +51,6 @@ LoopId = Literal[
 ]
 ToneState = Literal["rising", "steady", "softening"]
 IntensityLabel = Literal["High", "Medium", "Low"]
-
-
-class LoopStateOut(BaseModel):
-    """Spec §5.2."""
-
-    loop_id: LoopId
-    tone_state: ToneState
-    intensity_score: confloat(ge=0.0, le=1.0)
-    intensity_label: IntensityLabel
-    last_seen: str
-    recently_changed: bool = False
-    narrative_stage: Optional[str] = None
-    icon: Optional[str] = None
-    reflection_line: Optional[str] = None
-
-
-class MotifContext(BaseModel):
-    motif_id: str
-    room_skin: str
-
-
-class SnapshotOut(BaseModel):
-    """Spec §5.2 — body of GET /echo/snapshot."""
-
-    session_id: str
-    motif_context: MotifContext
-    loops: List[LoopStateOut] = Field(default_factory=list)
-    updated_at: str
 
 
 # ============================================================
@@ -190,87 +158,6 @@ def _label_from_score(score: float) -> str:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-# ============================================================
-# GET /echo/snapshot
-# ============================================================
-
-
-@router.get(
-    "/echo/snapshot",
-    response_model=Dict[str, Any],
-    summary="Get echo snapshot for current session",
-    description=(
-        "Returns active loop state for the user's most recent session (or "
-        "the session given by ``session_id``). Loops are sorted by "
-        "intensity_score desc and enriched with icon + reflection_line. "
-        "Emits ``echo_signature_view`` (spec §10) on 200."
-    ),
-)
-async def get_snapshot(
-    session_id: Optional[str] = Query(
-        default=None,
-        description=(
-            "Explicit session to read. If omitted, the server returns the "
-            "user's most recent session."
-        ),
-    ),
-    current_user: Dict[str, Any] = Depends(get_current_user),
-    sessions: ReflectionSessionRepo = Depends(get_reflection_session_repo),
-    loop_states: EchoLoopStateRepo = Depends(get_echo_loop_state_repo),
-    telemetry: TelemetryEmitter = Depends(get_telemetry_emitter),
-):
-    """Return active loop state for the user's current session (spec §6.2).
-
-    Loops are sorted by ``intensity_score`` desc. Each loop is enriched with
-    ``icon`` + ``reflection_line`` from the tone library so the FE doesn't
-    need a second fetch. Emits ``echo_signature_view`` on 200 (spec §10).
-    """
-    user_id = current_user.get("id") or current_user.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="missing user id in claims")
-
-    snapshot = await build_snapshot(
-        user_id=user_id,
-        session_id=session_id,
-        sessions_repo=sessions,
-        loop_state_repo=loop_states,
-    )
-
-    telemetry.emit(
-        EVENT_ECHO_SIGNATURE_VIEW,
-        user_hash=hash_user_id(user_id),
-        loops_count=len(snapshot.loops),
-        motif_id=snapshot.motif_id,
-    )
-
-    out = SnapshotOut(
-        session_id=snapshot.session_id,
-        motif_context=MotifContext(
-            motif_id=snapshot.motif_id, room_skin=snapshot.room_skin
-        ),
-        loops=[
-            LoopStateOut(
-                loop_id=l.loop_id,
-                tone_state=l.tone_state,
-                intensity_score=l.intensity_score,
-                intensity_label=l.intensity_label,
-                last_seen=l.last_seen,
-                recently_changed=l.recently_changed,
-                narrative_stage=l.narrative_stage,
-                icon=l.icon,
-                reflection_line=l.reflection_line,
-            )
-            for l in snapshot.loops
-        ],
-        updated_at=snapshot.updated_at,
-    )
-    return {
-        "success": True,
-        "data": out.model_dump(),
-        "message": "Snapshot built successfully",
-    }
 
 
 # ============================================================

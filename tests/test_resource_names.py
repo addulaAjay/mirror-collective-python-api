@@ -26,6 +26,7 @@ LIVE_PRODUCTION_V2 = {
     "DYNAMODB_PATTERN_OBSERVATIONS_TABLE": (
         f"{SERVICE}-pattern-observations-production-v2"
     ),
+    "DYNAMODB_PATTERN_SNAPSHOTS_TABLE": f"{SERVICE}-pattern-snapshots-production-v2",
     "DYNAMODB_GUARDIANS_TABLE": f"{SERVICE}-guardians-production-v2",
     "DYNAMODB_IDEMPOTENCY_TABLE": f"{SERVICE}-idempotency-production-v2",
     "DYNAMODB_LIFE_ANCHORS_TABLE": f"{SERVICE}-life-anchors-production-v2",

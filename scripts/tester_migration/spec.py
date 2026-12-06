@@ -43,6 +43,8 @@ COPY_TABLES: Tuple[TableSpec, ...] = (
     # Pattern readings from the user's own chat (Reflection Room V1.1); they
     # belong with the chat history copied above.
     TableSpec("DYNAMODB_PATTERN_OBSERVATIONS_TABLE"),
+    # Published snapshots derived from those observations.
+    TableSpec("DYNAMODB_PATTERN_SNAPSHOTS_TABLE"),
     TableSpec("DYNAMODB_PRACTICE_COMPLETIONS_TABLE"),
     TableSpec("DYNAMODB_USER_PERSONALIZATION_TABLE"),
     TableSpec("DYNAMODB_LIFE_ANCHORS_TABLE"),

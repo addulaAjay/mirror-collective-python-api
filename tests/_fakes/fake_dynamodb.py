@@ -4,8 +4,10 @@ Implements just enough surface to drive ``put_item``, ``get_item``, ``query``,
 ``update_item``, ``delete_item`` for unit testing repos without DynamoDB Local.
 
 Does **not** replicate boto3 behavior in full — projection expressions, batch
-ops, transactions, conditional writes, and consistent-read semantics are all
-absent. Tests that need them should use DynamoDB Local instead.
+ops, transactions and consistent-read semantics are absent. ``put_item``
+honours a ``ConditionExpression`` built from ``boto3.dynamodb.conditions``
+(incl. ``attribute_exists`` / ``attribute_not_exists``) and raises the same
+``ConditionalCheckFailedException`` ClientError as boto3.
 
 Usage in a test::
 
@@ -90,6 +92,10 @@ def _eval_condition(condition: Any, item: Dict[str, Any]) -> bool:
     if op == "begins_with":
         prefix = values[1]
         return isinstance(actual, str) and actual.startswith(prefix)
+    if op == "attribute_not_exists":
+        return attr not in item
+    if op == "attribute_exists":
+        return attr in item
 
     raise NotImplementedError(f"FakeDynamoDB: unsupported operator {op}")
 
@@ -134,10 +140,21 @@ class FakeTable:
 
     # -------------------- aioboto3-shaped methods --------------------
 
-    async def put_item(self, *, Item: Dict[str, Any], **_: Any) -> Dict[str, Any]:
+    async def put_item(
+        self,
+        *,
+        Item: Dict[str, Any],
+        ConditionExpression: Any = None,
+        **_: Any,
+    ) -> Dict[str, Any]:
         # DDB rejects native float; mirror that for parity with real boto.
         _reject_floats(Item)
-        self._items[self._key_tuple(Item)] = copy.deepcopy(Item)
+        key = self._key_tuple(Item)
+        if ConditionExpression is not None and not _eval_condition(
+            ConditionExpression, self._items.get(key, {})
+        ):
+            raise _conditional_check_failed("PutItem")
+        self._items[key] = copy.deepcopy(Item)
         return {}
 
     async def get_item(self, *, Key: Dict[str, Any], **_: Any) -> Dict[str, Any]:
@@ -213,6 +230,20 @@ class FakeTable:
             item[attr_name] = value
         self._items[self._key_tuple(item)] = item
         return {"Attributes": copy.deepcopy(item)}
+
+
+def _conditional_check_failed(operation: str) -> Exception:
+    from botocore.exceptions import ClientError
+
+    return ClientError(
+        {
+            "Error": {
+                "Code": "ConditionalCheckFailedException",
+                "Message": "The conditional request failed",
+            }
+        },
+        operation,
+    )
 
 
 def _reject_floats(value: Any) -> None:

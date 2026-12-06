@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from mangum import Mangum
 
 from .api.echo_routes import router as echo_router
+from .api.echo_snapshot_routes import router as echo_snapshot_router
 from .api.echo_v1_routes import router as echo_v1_router
 from .api.life_anchors_routes import router as life_anchors_router
 from .api.me_routes import router as me_router
@@ -218,6 +219,7 @@ app.include_router(subscription_router)
 
 # Mount Reflection Room V1 routes under /api
 app.include_router(reflection_router, prefix="/api")
+app.include_router(echo_snapshot_router, prefix="/api")
 app.include_router(echo_v1_router, prefix="/api")
 app.include_router(practice_router, prefix="/api")
 app.include_router(me_router, prefix="/api")

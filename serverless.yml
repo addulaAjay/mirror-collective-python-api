@@ -213,6 +213,7 @@ provider:
                 - 'index/*'
             - Fn::GetAtt: [ EchoLoopStateTable, Arn ]
             - Fn::GetAtt: [ PatternObservationsTable, Arn ]
+            - Fn::GetAtt: [ PatternSnapshotsTable, Arn ]
             - Fn::GetAtt: [ PracticeCompletionsTable, Arn ]
             - Fn::Join:
               - '/'
@@ -1226,6 +1227,32 @@ resources:
           - AttributeName: sk
             KeyType: RANGE
 
+    # mc_pattern_snapshots (Reflection Room V1.1, handoff §7/§13).
+    # PK=user_id, SK="current" (latest, no TTL) or "snap#<snapshot_id>"
+    # (immutable history, TTL). Derived data only; no user text.
+    PatternSnapshotsTable:
+      Type: AWS::DynamoDB::Table
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
+      Properties:
+        TableName: ${self:custom.names.DYNAMODB_PATTERN_SNAPSHOTS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        AttributeDefinitions:
+          - AttributeName: user_id
+            AttributeType: S
+          - AttributeName: sk
+            AttributeType: S
+        KeySchema:
+          - AttributeName: user_id
+            KeyType: HASH
+          - AttributeName: sk
+            KeyType: RANGE
+        TimeToLiveSpecification:
+          AttributeName: ttl
+          Enabled: true
+
     # mc_practice_completions: per-user completion log.
     # PK=user_id, SK=completion_id (sortable "<ts_iso>#<uuid>").
     # GSI by practice_id+completed_at for cooldown lookup.
@@ -1631,6 +1658,7 @@ custom:
     DYNAMODB_ECHO_LOOP_STATE_TABLE: ${self:service}-echo-loop-state-${self:provider.stage}
     # Reflection Room V1.1 — language-evidence observations (handoff §4)
     DYNAMODB_PATTERN_OBSERVATIONS_TABLE: ${self:service}-pattern-observations-${self:provider.stage}
+    DYNAMODB_PATTERN_SNAPSHOTS_TABLE: ${self:service}-pattern-snapshots-${self:provider.stage}
     DYNAMODB_PRACTICE_COMPLETIONS_TABLE: ${self:service}-practice-completions-${self:provider.stage}
     DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
     DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}

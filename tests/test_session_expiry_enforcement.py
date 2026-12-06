@@ -104,7 +104,7 @@ def emitter():
 
 @pytest.fixture
 def client(repos, emitter) -> Iterator[TestClient]:
-    overrides = {
+    overrides: Dict[Any, Any] = {
         get_current_user: _fake_user,
         # echo_v1_routes
         get_reflection_session_repo: lambda: repos["sessions"],
@@ -131,7 +131,7 @@ def client(repos, emitter) -> Iterator[TestClient]:
 
 def _put_expired_session(repos, **overrides) -> ReflectionSession:
     """Put a session whose expires_at is firmly in the past."""
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id=USER_ID,
         motif_id="spiral",
         motif_name="Spiral",
@@ -155,7 +155,7 @@ def _put_expired_session(repos, **overrides) -> ReflectionSession:
 
 
 def _put_loop(repos, **overrides) -> EchoLoopState:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id=USER_ID,
         loop_id="pressure",
         tone_state="rising",
@@ -169,39 +169,8 @@ def _put_loop(repos, **overrides) -> EchoLoopState:
     return state
 
 
-# ============================================================
-# GET /echo/snapshot
-# ============================================================
-
-
-class TestSnapshotRejectsExpired:
-    def test_implicit_session_expired_returns_404_session_expired(self, client, repos):
-        _put_expired_session(repos)
-        _put_loop(repos)  # stale loops still in DDB
-
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 404
-        body = response.json()
-        assert body["errorCode"] == "SESSION_EXPIRED"
-
-    def test_explicit_expired_session_id_returns_404(self, client, repos):
-        session = _put_expired_session(repos)
-        response = client.get(
-            "/api/echo/snapshot", params={"session_id": session.session_id}
-        )
-        assert response.status_code == 404
-        assert response.json()["errorCode"] == "SESSION_EXPIRED"
-
-    def test_no_session_at_all_still_returns_plain_404(self, client):
-        """Distinguish from SESSION_EXPIRED — no session yet should still
-        be a generic NOT_FOUND so the FE can show a different copy if it
-        wants to (onboarding vs. daily check-in)."""
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 404
-        body = response.json()
-        # Either NOT_FOUND or no errorCode — definitely NOT SESSION_EXPIRED.
-        assert body.get("errorCode") != "SESSION_EXPIRED"
-
+# GET /echo/snapshot has no session gate in rr-1.1 (handoff V1.1 §7); see
+# tests/test_echo_snapshot_routes.py::test_no_motif_gate_expired_session_*.
 
 # ============================================================
 # POST /echo/recommend-practice
@@ -305,10 +274,10 @@ class TestPatchHelpfulToleratesExpired:
         assert body["data"]["completion_id"] == completion.completion_id
         assert "snapshot" not in body["data"]
 
-        # State delta still applied.
         loop = asyncio.run(repos["loop_states"].get(USER_ID, "pressure"))
-        assert loop.intensity_score == pytest.approx(0.64, abs=1e-3)
-        assert loop.tone_state == "softening"
+        # Handoff V1.1 §5: the vote never changes pattern scores.
+        assert loop.intensity_score == pytest.approx(0.74, abs=1e-3)
+        assert loop.tone_state != "softening"
 
         # Helpfulness vote recorded.
         prefs = asyncio.run(repos["prefs"].get_or_default(USER_ID))

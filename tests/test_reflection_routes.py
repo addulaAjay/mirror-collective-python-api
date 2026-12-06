@@ -12,11 +12,7 @@ from typing import Any, Dict, Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from src.app.api.reflection_routes import (
-    get_echo_loop_state_repo,
-    get_idempotency,
-    get_reflection_session_repo,
-)
+from src.app.api.reflection_routes import get_idempotency, get_reflection_session_repo
 from src.app.core.security import get_current_user
 from src.app.handler import app
 from src.app.repositories.echo_loop_state_repo import EchoLoopStateRepo
@@ -88,14 +84,12 @@ def client(
     """TestClient with the fake repos + clean auth wired into FastAPI."""
     app.dependency_overrides[get_current_user] = _fake_user_no_varargs
     app.dependency_overrides[get_reflection_session_repo] = lambda: repos["sessions"]
-    app.dependency_overrides[get_echo_loop_state_repo] = lambda: repos["loop_states"]
     app.dependency_overrides[get_idempotency] = lambda: idempotency
     try:
         with TestClient(app) as c:
             yield c
     finally:
         app.dependency_overrides.pop(get_reflection_session_repo, None)
-        app.dependency_overrides.pop(get_echo_loop_state_repo, None)
         app.dependency_overrides.pop(get_idempotency, None)
 
 
@@ -128,16 +122,29 @@ class TestQuizHappyPath:
         assert motif["room_skin"] == "Spiral Room"
         assert motif["override_allowed"] is False
 
-    def test_seeds_loop_state_for_user(self, client: TestClient, repos):
+    def test_quiz_never_seeds_or_resets_patterns(self, client: TestClient, repos):
+        """Handoff V1.1 §1/§8/§14: the quiz assigns a motif only. It must not
+        create loop rows, and a retake must not wipe existing ones."""
         import asyncio
+
+        from src.app.models.echo_loop_state import EchoLoopState
+
+        existing = EchoLoopState(
+            user_id="test-user-123",
+            loop_id="grief",
+            tone_state="steady",
+            intensity_score=0.5,
+            intensity_label="Medium",
+            last_seen="2026-05-03T20:10:00Z",
+        )
+        asyncio.run(repos["loop_states"].upsert(existing))
 
         response = client.post("/api/reflection/quiz", json=CANONICAL_SPIRAL)
         assert response.status_code == 200
 
         loops = asyncio.run(repos["loop_states"].query_by_user("test-user-123"))
-        loop_ids = sorted(s.loop_id for s in loops)
-        # Canonical Spiral seeds agency + transition.
-        assert loop_ids == ["agency", "transition"]
+        assert [s.loop_id for s in loops] == ["grief"]
+        assert loops[0].intensity_score == 0.5
 
     def test_writes_session_row_with_expires_at(self, client: TestClient, repos):
         import asyncio

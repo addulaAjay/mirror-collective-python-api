@@ -22,7 +22,6 @@ from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
 from ..repositories.practice_completion_repo import PracticeCompletionRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
 from ..repositories.user_personalization_repo import UserPersonalizationRepo
-from ..services.echo.loop_state_updater import apply_completion_delta
 from ..services.echo.snapshot_service import V1_SUPPORTED_LOOPS, build_snapshot
 from ..services.idempotency_service import IdempotencyService, get_idempotency_service
 from ..services.practice.personalization_loader import load_personalization_defaults
@@ -225,8 +224,9 @@ async def _build_snapshot_out(
     summary="Log a practice completion + optional helpful vote",
     description=(
         "Spec §6.4. Inserts a completion row, updates personalization, "
-        "applies the loop-state delta (spec §8.3), emits telemetry, and "
-        "returns the refreshed snapshot inline. Idempotency: clients MAY send "
+        "emits telemetry, and returns the refreshed snapshot inline. "
+        "Completions and helpful votes never change pattern scores (handoff "
+        "V1.1 §5). Idempotency: clients MAY send "
         "``completion_event_id`` so a retried/double-tapped submission replays "
         "the original response and records exactly one completion + cooldown."
     ),
@@ -245,9 +245,12 @@ async def complete_practice(
     1. Insert into ``mc_practice_completions``.
     2. Update ``mc_user_personalization`` (recent_use, time_of_day_history,
        optional helpfulness vote).
-    3. Apply state delta to ``mc_echo_loop_state`` per spec §8.3.
-    4. Emit telemetry events.
-    5. Recompute and return the snapshot inline.
+    3. Emit telemetry events.
+    4. Recompute and return the snapshot inline.
+
+    Handoff V1.1 §5: a practice completion or helpfulness vote never changes
+    pattern strength or trend. The V1 −0.10-per-helpful delta was removed;
+    helpfulness only feeds practice ranking (personalization).
 
     Dedup: when ``completion_event_id`` is supplied, the first submission's
     response is cached under ``(user_id, complete_practice, event_id)``. A
@@ -323,17 +326,7 @@ async def complete_practice(
             ts=completed_iso,
         )
 
-    # 3) Apply loop-state delta (spec §8.3).
-    await apply_completion_delta(
-        user_id=user_id,
-        loop_id=request.loop_id,
-        helpful=request.helpful,
-        loop_state_repo=loop_states,
-        completions_repo=completions,
-        now=completed_dt,
-    )
-
-    # 4) Telemetry.
+    # 3) Telemetry.
     user_hash = hash_user_id(user_id)
     telemetry.emit(
         EVENT_PRACTICE_COMPLETE,
@@ -358,7 +351,7 @@ async def complete_practice(
             rule_id=request.rule_id,
         )
 
-    # 5) Refresh snapshot.
+    # 4) Refresh snapshot (read-only; scores are unchanged by completion).
     snapshot_out = await _build_snapshot_out(
         user_id, request.session_id, sessions, loop_states
     )
@@ -414,8 +407,9 @@ async def update_helpful(
     """Late helpful vote (spec §6.6).
 
     Used when the user dismisses the helpfulness prompt during the initial
-    POST and votes later. The state delta + personalization update fire here
+    POST and votes later. The personalization update fires here
     too, so the path mirrors the initial completion's downstream effects.
+    The vote never changes pattern scores (handoff V1.1 §5).
 
     **FE note:** ``completion_id`` is formatted as ``"<ts_iso>#<uuid>"`` per
     spec §3.3. Clients MUST URL-encode the segment (``#`` → ``%23``) before
@@ -431,21 +425,13 @@ async def update_helpful(
     if updated is None:
         raise NotFoundError(f"completion not found: {completion_id}")
 
-    # Mirror the POST: record helpfulness, mutate loop state, emit telemetry.
+    # Mirror the POST: record helpfulness for ranking and emit telemetry.
     now = datetime.now(timezone.utc)
     await prefs.record_helpfulness(
         user_id=user_id,
         practice_id=updated.practice_id,
         helpful=request.helpful,
         ts=now.isoformat().replace("+00:00", "Z"),
-    )
-    await apply_completion_delta(
-        user_id=user_id,
-        loop_id=updated.loop_id,
-        helpful=request.helpful,
-        loop_state_repo=loop_states,
-        completions_repo=completions,
-        now=now,
     )
     user_hash = hash_user_id(user_id)
     telemetry.emit(
@@ -456,8 +442,8 @@ async def update_helpful(
     )
 
     # Late-vote tolerance: if the session has expired, skip the snapshot
-    # refresh and return the completion alone. The vote / state delta /
-    # telemetry above already applied.
+    # refresh and return the completion alone. The vote and telemetry above
+    # already applied.
     snapshot_out: Optional[SnapshotOut]
     try:
         snapshot_out = await _build_snapshot_out(
