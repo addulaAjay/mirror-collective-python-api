@@ -19,7 +19,13 @@ from src.app.services.patterns.capture.message import (
     CaptureMessage,
     InvalidCaptureMessage,
 )
-from src.app.services.patterns.capture.mode import CaptureModeReader, parameter_name
+from src.app.services.patterns.capture.mode import (
+    CACHE_TTL_SECONDS,
+    UNKNOWN_TTL_SECONDS,
+    CaptureGate,
+    CaptureModeReader,
+    parameter_name,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -186,8 +192,15 @@ async def test_mode_parses_and_fails_closed(value, expected):
     assert await reader.mode() == expected
 
 
-async def test_mode_is_off_when_the_parameter_cannot_be_read():
+async def test_mode_is_unknown_when_the_parameter_cannot_be_read():
+    """A read failure is not an answer: it must not look like 'off'
+    (the consumer would acknowledge real work as skipped)."""
     reader, _ = _reader(error=RuntimeError("AccessDenied"))
+    assert await reader.mode() == "unknown"
+
+
+async def test_missing_parameter_is_a_definite_off():
+    reader, _ = _reader(value=None)
     assert await reader.mode() == "off"
 
 
@@ -197,31 +210,47 @@ async def test_mode_is_off_without_a_stage_and_does_not_call_ssm():
     assert fetch.calls == []
 
 
-async def test_mode_is_cached_for_the_ttl_including_failures():
+async def test_mode_is_cached_for_the_ttl():
     clock = Clock()
     reader, fetch = _reader("all", clock=clock)
     assert await reader.mode() == "all"
     fetch.value = "off"
-    clock.now += 299
+    clock.now += CACHE_TTL_SECONDS - 1
     assert await reader.mode() == "all"
     clock.now += 2
     assert await reader.mode() == "off"
     assert len(fetch.calls) == 2
 
-    fetch.error = RuntimeError("throttled")
-    clock.now += 301
-    assert await reader.mode() == "off"
-    await reader.mode()
-    assert len(fetch.calls) == 3  # the failure is cached too
+
+async def test_unknown_is_cached_only_briefly():
+    clock = Clock()
+    reader, fetch = _reader("all", error=RuntimeError("throttled"), clock=clock)
+    assert await reader.mode() == "unknown"
+    clock.now += UNKNOWN_TTL_SECONDS - 1
+    assert await reader.mode() == "unknown"
+    assert len(fetch.calls) == 1  # no SSM call per chat turn while it is down
+
+    fetch.error = None
+    clock.now += 2
+    assert await reader.mode() == "all"
+    assert len(fetch.calls) == 2
+    assert UNKNOWN_TTL_SECONDS <= 30 < CACHE_TTL_SECONDS
 
 
-async def test_slow_parameter_read_times_out_to_off():
+async def test_slow_parameter_read_times_out_to_unknown():
     async def slow(_name):
         await asyncio.sleep(5)
         return "all"
 
     reader = CaptureModeReader(fetch=slow, stage="s", clock=Clock(), timeout=0.01)
-    assert await reader.mode() == "off"
+    assert await reader.mode() == "unknown"
+
+
+async def test_gate_reports_unknown_separately_from_deny():
+    reader, _ = _reader(error=RuntimeError("down"))
+    gate = CaptureGate(reader, is_tester=lambda _u: True)
+    assert await gate.decide("u1") == "unknown"
+    assert await gate.allows("u1") is False
 
 
 # ── enqueue ──────────────────────────────────────────────────────────────
@@ -274,6 +303,15 @@ async def test_send_failure_is_logged_not_raised(caplog):
 async def test_slow_send_is_abandoned_within_the_budget():
     enq = _enqueuer("all", send=FakeSend(delay=5), timeout=0.01)
     assert await _enqueue(enq) is False
+
+
+async def test_unknown_mode_skips_the_enqueue_without_failing_chat(caplog):
+    reader, _ = _reader(error=RuntimeError("down"))
+    send = FakeSend()
+    enq = CaptureEnqueuer(mode_reader=reader, send=send, is_tester=lambda _u: True)
+    assert await _enqueue(enq) is False
+    assert send.bodies == []
+    assert "pattern capture enqueue failed" not in caplog.text
 
 
 async def test_invalid_ids_are_not_sent():

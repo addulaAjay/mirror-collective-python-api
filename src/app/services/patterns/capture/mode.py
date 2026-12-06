@@ -7,9 +7,20 @@ console as a kill switch; a running container picks the change up within
 ``CACHE_TTL_SECONDS``.
 
 Values: ``off`` (default) | ``testers`` (users who can see Reflection Room,
-core/feature_flags.py) | ``all``. Anything else, a missing parameter, a read
-error or a slow read means ``off``: capture is an enrichment, so it fails
-closed.
+core/feature_flags.py) | ``all``. Any other value or a missing parameter is a
+definite ``off``.
+
+A read error or a slow read is ``unknown``, not ``off``, and is cached for only
+``UNKNOWN_TTL_SECONDS``. The two callers treat it differently:
+  * the enqueuer (chat request path) skips the enqueue: chat never fails or
+    waits on capture;
+  * the consumer raises a retryable error, so SQS redelivers the record once
+    the switch is readable again instead of acknowledging real work as
+    skipped (it reaches the alarmed DLQ if the outage outlasts the retries).
+
+The parameter is owned by CloudFormation: a manual console/CLI edit is reset
+to ``custom.patternCapture.mode`` on the next deploy that changes it. The
+durable kill switch is the serverless.yml value (CAPTURE_PIPELINE.md).
 """
 
 from __future__ import annotations
@@ -24,11 +35,15 @@ from ....core.feature_flags import reflection_room_enabled_for
 
 logger = logging.getLogger(__name__)
 
-CaptureMode = Literal["off", "testers", "all"]
+CaptureMode = Literal["off", "testers", "all", "unknown"]
 _VALID: Tuple[CaptureMode, ...] = ("off", "testers", "all")
+Decision = Literal["allow", "deny", "unknown"]
 
 PARAMETER_TEMPLATE = "/mirror-collective/{stage}/reflection-room/capture-mode"
 CACHE_TTL_SECONDS = 300.0
+# Short, so a transient SSM failure clears quickly, but long enough that an
+# outage costs one SSM call per container per 30s rather than one per turn.
+UNKNOWN_TTL_SECONDS = 30.0
 READ_TIMEOUT_SECONDS = 1.0
 
 Fetch = Callable[[str], Awaitable[Optional[str]]]
@@ -91,12 +106,14 @@ class CaptureModeReader:
         stage: Optional[str] = None,
         clock: Callable[[], float] = time.monotonic,
         ttl: float = CACHE_TTL_SECONDS,
+        unknown_ttl: float = UNKNOWN_TTL_SECONDS,
         timeout: float = READ_TIMEOUT_SECONDS,
     ):
         self._fetch = fetch
         self._stage = os.getenv("STAGE", "") if stage is None else stage
         self._clock = clock
         self._ttl = ttl
+        self._unknown_ttl = unknown_ttl
         self._timeout = timeout
         self._cached: Optional[Tuple[CaptureMode, float]] = None
 
@@ -104,8 +121,11 @@ class CaptureModeReader:
         if not self._stage:
             return "off"  # local dev / tests: no stage, no SSM call
         now = self._clock()
-        if self._cached and now - self._cached[1] < self._ttl:
-            return self._cached[0]
+        if self._cached:
+            cached, at = self._cached
+            ttl = self._unknown_ttl if cached == "unknown" else self._ttl
+            if now - at < ttl:
+                return cached
         mode = await self._read()
         self._cached = (mode, now)
         return mode
@@ -114,13 +134,14 @@ class CaptureModeReader:
         name = parameter_name(self._stage)
         try:
             value = await asyncio.wait_for(self._fetch(name), timeout=self._timeout)
-        except Exception as exc:  # noqa: BLE001 — any failure means "off"
+        except Exception as exc:  # noqa: BLE001 — any failure means "unknown"
             logger.warning(
-                "pattern capture mode unreadable (%s); capture off for %.0fs",
+                "pattern capture mode unreadable (%s); unknown for %.0fs "
+                "(enqueue skipped, consumer retries)",
                 type(exc).__name__,
-                self._ttl,
+                self._unknown_ttl,
             )
-            return "off"
+            return "unknown"
         return _parse(value)
 
 
@@ -145,8 +166,14 @@ class CaptureGate:
         self._mode_reader = mode_reader
         self._is_tester = is_tester
 
-    async def allows(self, user_id: str) -> bool:
+    async def decide(self, user_id: str) -> Decision:
         mode = await self._mode_reader.mode()
-        if mode == "all":
-            return True
-        return mode == "testers" and self._is_tester(user_id)
+        if mode == "unknown":
+            return "unknown"
+        if mode == "all" or (mode == "testers" and self._is_tester(user_id)):
+            return "allow"
+        return "deny"
+
+    async def allows(self, user_id: str) -> bool:
+        """Enqueue-side check: ``unknown`` means skip (chat must not fail)."""
+        return await self.decide(user_id) == "allow"

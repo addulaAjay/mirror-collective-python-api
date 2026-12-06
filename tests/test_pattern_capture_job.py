@@ -93,6 +93,33 @@ def test_real_processor_is_gated_by_the_capture_switch(monkeypatch):
         job.get_processor.cache_clear()
 
 
+def test_unreadable_switch_redelivers_instead_of_acknowledging(monkeypatch):
+    """Issue 3: an SSM outage must return the record to SQS, not drop it."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.app.services.patterns.capture.mode import CaptureGate, CaptureModeReader
+    from src.app.services.patterns.capture.processor import CaptureProcessor
+
+    async def failing_fetch(_name):
+        raise RuntimeError("ssm down")
+
+    gate = CaptureGate(
+        CaptureModeReader(fetch=failing_fetch, stage="production-v2"),
+        is_tester=lambda _u: True,
+    )
+    reader = MagicMock()
+    reader.load = AsyncMock()
+    real = CaptureProcessor(
+        reader=reader, repo=MagicMock(), extractor=MagicMock(), gate=gate
+    )
+    monkeypatch.setattr(job, "get_processor", lambda: real)
+
+    result = job.lambda_handler({"Records": [_record("a")]}, None)
+
+    assert result == {"batchItemFailures": [{"itemIdentifier": "a"}]}
+    reader.load.assert_not_awaited()
+
+
 def test_empty_event_is_a_no_op(processor):
     assert job.lambda_handler({}, None) == {"batchItemFailures": []}
 

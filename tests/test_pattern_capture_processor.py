@@ -295,6 +295,22 @@ async def test_queued_turn_is_dropped_when_capture_is_not_allowed(
     assert tables[MSG_TABLE].read_calls == [], "saved text is not even read"
 
 
+async def test_unreadable_switch_raises_retryable_instead_of_skipping(
+    tables, session, repo
+):
+    """An SSM failure must not acknowledge the record as skipped: SQS redelivers
+    it once the switch is readable again."""
+    await _seed(tables)
+    openai = _openai(_payload(OVERWHELM))
+    gate = CaptureGate(_FixedMode("unknown"), is_tester=lambda _u: True)
+
+    with pytest.raises(CaptureRetryableError):
+        await _processor(session, repo, openai, gate).process(_msg())
+
+    openai.send_with_overrides_async.assert_not_awaited()
+    assert tables[MSG_TABLE].read_calls == []
+
+
 @pytest.mark.parametrize("mode,is_tester", [("all", False), ("testers", True)])
 async def test_queued_turn_is_processed_when_capture_is_allowed(
     tables, session, repo, mode, is_tester

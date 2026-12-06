@@ -1718,7 +1718,11 @@ resources:
 
     # Capture switch: off | testers | all. Value comes from
     # custom.patternCapture.mode for the stage (default off). Read at runtime
-    # by services/patterns/capture/mode.py, cached for 5 minutes.
+    # by services/patterns/capture/mode.py, cached for 5 minutes (a read
+    # failure is 'unknown' for 30s: enqueue skipped, consumer retries).
+    # CloudFormation owns the value: a manual SSM edit is overwritten by the
+    # next deploy that changes it, so the durable kill switch is
+    # custom.patternCapture.mode (docs/reflection-room-v1_1/CAPTURE_PIPELINE.md).
     PatternCaptureModeParameter:
       Type: AWS::SSM::Parameter
       Properties:

@@ -2,7 +2,8 @@
 
 Order of checks (handoff §4, §13, §14):
   0. capture off / user not allowed -> skipped (no read, no model call); the
-     kill switch therefore also drains the backlog and DLQ redrives
+     kill switch therefore also drains the backlog and DLQ redrives. Switch
+     unreadable -> ``CaptureRetryableError`` (SQS redelivers; never skipped)
   1. erased account            -> ignored (no model call)
   2. saved turn missing/foreign -> source deleted: evidence removed, tombstone
   3. not a user turn / stale    -> skipped
@@ -64,8 +65,12 @@ class CaptureProcessor:
         return outcome
 
     async def _process(self, msg: CaptureMessage) -> CaptureOutcome:
-        if self._gate is not None and not await self._gate.allows(msg.user_id):
-            return CaptureOutcome("skipped")
+        if self._gate is not None:
+            decision = await self._gate.decide(msg.user_id)
+            if decision == "unknown":
+                raise CaptureRetryableError("capture switch unreadable")
+            if decision == "deny":
+                return CaptureOutcome("skipped")
         if await self._repo.is_user_erased(msg.user_id):
             return CaptureOutcome("ignored")
 

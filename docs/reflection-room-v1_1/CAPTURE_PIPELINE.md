@@ -59,35 +59,53 @@ Capture ships **off** on every stage. The switch is the SSM parameter
 `/mirror-collective/<stage>/reflection-room/capture-mode`, not a Lambda
 environment variable (the environment is at its 4 KB limit). Values:
 
-- `off` — nothing is enqueued (default; also used for any unreadable value)
+- `off` — nothing is enqueued (default; also any unrecognised value or a
+  missing parameter)
 - `testers` — only users who can see Reflection Room (`core/feature_flags.py`)
 - `all` — every saved user chat turn
 
-Normal change (tracked in git): edit `custom.patternCapture.mode` in
-`serverless.yml` for the stage, e.g. `production-v2: 'testers'`, and deploy.
-Quote the value: bare `off` is a YAML boolean.
+If the parameter cannot be read (SSM error or a read slower than 1 s), the
+mode is `unknown`, cached for 30 s (a readable value is cached for 5 min):
 
-Emergency kill switch (no deploy):
+- the API **skips the enqueue** for that turn; chat never fails or waits on it;
+- the consumer **does not acknowledge** the record as skipped: it raises a
+  retryable error, SQS redelivers it after the visibility timeout, and a
+  record whose retries outlast the outage reaches the alarmed DLQ (redrive it
+  once SSM is healthy). Look for `pattern capture mode unreadable` in either
+  log group.
 
-```bash
-aws ssm put-parameter --overwrite --type String \
-  --name /mirror-collective/production-v2/reflection-room/capture-mode --value off
-```
+### The durable kill switch is `serverless.yml`
+
+The parameter is a CloudFormation resource (`PatternCaptureModeParameter`).
+A manual `aws ssm put-parameter` is **not durable**: CloudFormation does not
+watch the live value, and the next deploy that changes the template value
+rewrites it. So:
+
+1. **Durable off (the real kill switch):** set
+   `custom.patternCapture.mode.<stage>: 'off'` in `serverless.yml` and deploy.
+   Quote the value: bare `off` is a YAML boolean.
+2. **Immediate off while that deploy is on its way (optional):**
+
+   ```bash
+   aws ssm put-parameter --overwrite --type String \
+     --name /mirror-collective/production-v2/reflection-room/capture-mode --value off
+   ```
+
+   Treat this as temporary until step 1 is merged and deployed; never leave a
+   manual value that differs from `serverless.yml`.
 
 Running API and consumer containers pick up a change within 5 minutes
 (cache TTL). The consumer checks the same switch (and the tester list) before
 every record, so `off` also stops the backlog already in the queue and any
 DLQ redrive: those records are acknowledged as `skipped` with no model call
-and are not processed later. To drop the backlog immediately instead of
-waiting for the cache, also run
+and are not processed later (their pending markers are cleared, so the app
+does not show "analysis failed" for them). To drop the backlog immediately
+instead of waiting for the cache, also run
 `aws sqs purge-queue --queue-url <pattern-capture queue URL>`.
 
-**Template drift.** CloudFormation only writes the parameter when the
-template value changes. After an emergency `off`, a later deploy with an
-unchanged template keeps the live `off`; but the next deploy that changes the
-stage value overwrites whatever is live. So the follow-up PR to an emergency
-`off` must set `custom.patternCapture.mode.<stage>: 'off'` in `serverless.yml`,
-so the template and the live value agree.
+Normal change (tracked in git) is the same as step 1: edit
+`custom.patternCapture.mode` for the stage, e.g. `production-v2: 'testers'`,
+and deploy.
 
 Recommended rollout: `testers` first, confirm in the `patternCapture` logs
 (`pattern capture processed: … status=stored`) and in the observations table,
