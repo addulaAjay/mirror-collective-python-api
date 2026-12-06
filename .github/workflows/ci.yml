@@ -2,9 +2,9 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
-    branches: [main, develop]
+    branches: [main]
 
 env:
   PYTHON_VERSION: '3.11'
@@ -104,7 +104,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: [test, security]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/main'
 
     steps:
     - uses: actions/checkout@v5
@@ -147,7 +147,16 @@ jobs:
       group: deploy-staging
       cancel-in-progress: false
     needs: build
-    if: github.ref == 'refs/heads/develop'
+    # Staging deploys from main, the same commit production gets. The old
+    # develop -> staging flow let staging fall 92 commits behind main
+    # (last deploy 2026-08-09), so nothing was actually validated there.
+    #
+    # For now this runs ALONGSIDE production, not in front of it: the
+    # staging stack is stale and is being recreated (TESTFLIGHT_ENVIRONMENT_PLAN
+    # P1), and a failure on it must not block prod releases meanwhile. Once
+    # staging is green, deploy-production gets `needs: [build, deploy-staging]`.
+    if: github.ref == 'refs/heads/main'
+    environment: staging
 
     steps:
     - uses: actions/checkout@v5
@@ -224,6 +233,11 @@ jobs:
         APPLE_APP_STORE_ISSUER_ID: ${{ secrets.STAGING_APPLE_APP_STORE_ISSUER_ID }}
         APPLE_APP_STORE_PRIVATE_KEY: ${{ secrets.STAGING_APPLE_APP_STORE_PRIVATE_KEY }}
         APPLE_APP_STORE_APP_APPLE_ID: ${{ secrets.STAGING_APPLE_APP_STORE_APP_APPLE_ID }}
+        # Rollout flags. Staging is where TestFlight testers see features
+        # first, so they default ON here (prod defaults them OFF). Set a
+        # STAGING_* repo variable to "false" to hide one on staging too.
+        ECHO_INBOX_ENABLED: ${{ vars.STAGING_ECHO_INBOX_ENABLED || 'true' }}
+        REFLECTION_ROOM_ENABLED: ${{ vars.STAGING_REFLECTION_ROOM_ENABLED || 'true' }}
 
     # Upload the rich-email brand images to the public bucket the deploy just
     # created (mirror-collective-email-assets-<stage>). Runs from the repo
@@ -237,8 +251,12 @@ jobs:
   deploy-production:
     runs-on: ubuntu-latest
     needs: build
-    # Production deploys on every push to main.
     if: github.ref == 'refs/heads/main'
+    # Production waits for a human: the `production` GitHub Environment's
+    # required reviewers approve each deploy in the Actions UI. Until a
+    # reviewer is configured on that environment, the job runs unattended
+    # exactly as before (an environment with no protection rules is a no-op).
+    environment: production
     # One production deploy at a time. Two merges a minute apart is enough to
     # overlap: PR #173 (2026-11-09) failed with "Cannot delete ChangeSet in
     # status CREATE_IN_PROGRESS" because #172's deploy was still running, and

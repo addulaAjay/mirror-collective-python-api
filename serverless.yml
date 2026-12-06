@@ -541,6 +541,8 @@ resources:
       Properties:
         TableName: ${self:service}-users-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -566,6 +568,8 @@ resources:
       Properties:
         TableName: ${self:service}-activity-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -586,6 +590,8 @@ resources:
       Properties:
         TableName: ${self:service}-conversations-${self:provider.stage}-v2
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: conversation_id
             AttributeType: S
@@ -615,6 +621,8 @@ resources:
       Properties:
         TableName: ${self:service}-messages-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: conversation_id
             AttributeType: S
@@ -634,6 +642,8 @@ resources:
       Properties:
         TableName: ${self:service}-archetype-profiles-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -650,6 +660,8 @@ resources:
       Properties:
         TableName: ${self:service}-mirror-moments-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -689,6 +701,8 @@ resources:
       Properties:
         TableName: ${self:service}-pattern-loops-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -728,6 +742,8 @@ resources:
       Properties:
         TableName: ${self:service}-quiz-results-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: quiz_id
             AttributeType: S
@@ -755,6 +771,8 @@ resources:
       Properties:
         TableName: ${self:service}-quiz-questions-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: id
             AttributeType: N
@@ -769,6 +787,8 @@ resources:
       Properties:
         TableName: ${self:service}-device-tokens-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -789,6 +809,8 @@ resources:
       Properties:
         TableName: ${self:service}-soul-pings-${self:provider.stage}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -808,6 +830,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_ECHOES_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: echo_id
             AttributeType: S
@@ -855,6 +879,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_RECIPIENTS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: recipient_id
             AttributeType: S
@@ -896,6 +922,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_GUARDIANS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: guardian_id
             AttributeType: S
@@ -927,6 +955,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_IDEMPOTENCY_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           # Composite PK: "<user_id>|<route>|<client_key>" keeps the
           # per-user / per-route namespacing flat for a single HASH lookup.
@@ -978,6 +1008,20 @@ resources:
               Status: Enabled
               AbortIncompleteMultipartUpload:
                 DaysAfterInitiation: 7
+            # Pairs with VersioningConfiguration below: a deleted or
+            # overwritten object stays recoverable for 30 days, then goes.
+            - Id: ExpireNoncurrentVersions
+              Status: Enabled
+              NoncurrentVersionExpiration:
+                NoncurrentDays: 30
+              ExpiredObjectDeleteMarker: true
+        # Versioning makes vault media recoverable after an accidental
+        # delete or a bad migration. Enabled on production-v2 by hand on
+        # 2026-12-06 ahead of this deploy; declared here so CloudFormation
+        # owns it. Once enabled, versioning can be suspended but never
+        # removed.
+        VersioningConfiguration:
+          Status: Enabled
         CorsConfiguration:
           CorsRules:
             - AllowedHeaders: ['*']
@@ -1062,6 +1106,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_SUBSCRIPTIONS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -1087,6 +1133,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_SUBSCRIPTION_EVENTS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: event_id
             AttributeType: S
@@ -1120,6 +1168,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_REFLECTION_SESSIONS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: session_id
             AttributeType: S
@@ -1151,6 +1201,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_ECHO_LOOP_STATE_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -1172,6 +1224,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_PRACTICE_COMPLETIONS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -1204,6 +1258,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_USER_PERSONALIZATION_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
@@ -1221,6 +1277,8 @@ resources:
       Properties:
         TableName: ${self:provider.environment.DYNAMODB_LIFE_ANCHORS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
         AttributeDefinitions:
           - AttributeName: user_id
             AttributeType: S
