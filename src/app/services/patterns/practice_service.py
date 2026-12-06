@@ -18,8 +18,9 @@ emotional pattern and every log line is bound to user_id).
 Known gap (tracked with the observation-deletion work): nothing yet links a
 recommendation to whether its snapshot's evidence still exists, so a live
 recommendation stays completable (and a recommend replay returns it) after
-the evidence behind it is deleted, until its short TTL expires (§13, §14). Snapshot reads may publish a new version when the
-evidence changed, exactly as GET /echo/snapshot does.
+the evidence behind it is deleted, until its short TTL expires (§13, §14).
+Snapshot reads may publish a new version when the evidence changed, exactly
+as GET /echo/snapshot does.
 """
 
 from __future__ import annotations
