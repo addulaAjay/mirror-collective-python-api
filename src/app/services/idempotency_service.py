@@ -41,6 +41,8 @@ import aioboto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from src.app.core.resource_names import resource_name
+
 logger = logging.getLogger(__name__)
 
 
@@ -68,7 +70,7 @@ class IdempotencyService:
 
     def __init__(self) -> None:
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.table_name = os.getenv(
+        self.table_name = resource_name(
             "DYNAMODB_IDEMPOTENCY_TABLE",
             "mirror-collective-python-api-idempotency-development",
         )

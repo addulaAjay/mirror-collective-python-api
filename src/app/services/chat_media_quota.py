@@ -53,6 +53,8 @@ import aioboto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from src.app.core.resource_names import resource_name
+
 from ..core.exceptions import RateLimitExceededError
 
 logger = logging.getLogger(__name__)
@@ -101,7 +103,7 @@ class ChatMediaQuotaService:
 
     def __init__(self) -> None:
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.table_name = os.getenv("DYNAMODB_ACTIVITY_TABLE", "user_activity")
+        self.table_name = resource_name("DYNAMODB_ACTIVITY_TABLE", "user_activity")
         self.endpoint_url = os.getenv("DYNAMODB_ENDPOINT_URL")
 
         # Long-lived client cached for the Lambda container's lifetime, the

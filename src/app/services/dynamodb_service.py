@@ -16,6 +16,8 @@ import aioboto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from src.app.core.resource_names import resource_name
+
 from ..core.exceptions import InternalServerError
 from ..models.conversation import Conversation, ConversationMessage, key_themes_to_items
 from ..models.soul_ping import SoulPing
@@ -121,36 +123,36 @@ class DynamoDBService:
     def __init__(self):
         """Initialize DynamoDB service"""
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.users_table = os.getenv("DYNAMODB_USERS_TABLE", "users")
-        self.activity_table = os.getenv("DYNAMODB_ACTIVITY_TABLE", "user_activity")
-        self.conversations_table = os.getenv(
+        self.users_table = resource_name("DYNAMODB_USERS_TABLE", "users")
+        self.activity_table = resource_name("DYNAMODB_ACTIVITY_TABLE", "user_activity")
+        self.conversations_table = resource_name(
             "DYNAMODB_CONVERSATIONS_TABLE", "conversations"
         )
-        self.messages_table = os.getenv(
+        self.messages_table = resource_name(
             "DYNAMODB_MESSAGES_TABLE", "conversation_messages"
         )
         self.endpoint_url = os.getenv("DYNAMODB_ENDPOINT_URL")  # For local DynamoDB
 
         # MirrorGPT table configuration
-        self.archetype_profiles_table = os.getenv(
+        self.archetype_profiles_table = resource_name(
             "DYNAMODB_ARCHETYPE_PROFILES_TABLE", "user_archetype_profiles"
         )
-        self.mirror_moments_table = os.getenv(
+        self.mirror_moments_table = resource_name(
             "DYNAMODB_MIRROR_MOMENTS_TABLE", "mirror_moments"
         )
-        self.pattern_loops_table = os.getenv(
+        self.pattern_loops_table = resource_name(
             "DYNAMODB_PATTERN_LOOPS_TABLE", "pattern_loops"
         )
-        self.quiz_results_table = os.getenv(
+        self.quiz_results_table = resource_name(
             "DYNAMODB_QUIZ_RESULTS_TABLE", "archetype_quiz_results"
         )
-        self.quiz_questions_table = os.getenv(
+        self.quiz_questions_table = resource_name(
             "DYNAMODB_QUIZ_QUESTIONS_TABLE", "quiz_questions"
         )
-        self.device_tokens_table = os.getenv(
+        self.device_tokens_table = resource_name(
             "DYNAMODB_DEVICE_TOKENS_TABLE", "user_device_tokens"
         )
-        self.soul_pings_table = os.getenv("DYNAMODB_SOUL_PINGS_TABLE", "soul_pings")
+        self.soul_pings_table = resource_name("DYNAMODB_SOUL_PINGS_TABLE", "soul_pings")
 
         # Initialize aioboto3 session
         self.session = aioboto3.Session()

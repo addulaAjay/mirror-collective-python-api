@@ -15,6 +15,12 @@ provider:
   memorySize: 1024
   timeout: 30
   environment:
+    # Table and bucket names are derived in code from these two
+    # (src/app/core/resource_names.py) instead of 24 separate variables,
+    # which had left ~98 bytes under Lambda's 4 KB environment limit.
+    # The names themselves live in custom.names below.
+    SERVICE_NAME: ${self:service}
+    STAGE: ${self:provider.stage}
     ALLOWED_ORIGINS: ${env:ALLOWED_ORIGINS, 'http://localhost:3000'}
     COGNITO_USER_POOL_ID: ${env:COGNITO_USER_POOL_ID, ''}
     COGNITO_CLIENT_ID: ${env:COGNITO_CLIENT_ID, ''}
@@ -52,7 +58,6 @@ provider:
     # bucket, so the share viewer's logo 404'd. Default all stages at the real
     # shared bucket (matches "point all stages at one shared bucket"); override
     # EMAIL_ASSET_BASE_URL via env for a stage-specific bucket.
-    EMAIL_ASSETS_BUCKET: mirror-collective-email-assets-${self:provider.stage}
     EMAIL_ASSET_BASE_URL: ${env:EMAIL_ASSET_BASE_URL, 'https://mirror-collective-email-assets-production-v2.s3.${self:provider.region}.amazonaws.com'}
     # Public tokenized echo viewer (email-recipient attachment playback).
     # SHARE_TOKEN_SECRET signs the share JWT — REQUIRED in every env (no default;
@@ -61,27 +66,6 @@ provider:
     # forwards /share/* to the API with query strings + no caching.
     SHARE_TOKEN_SECRET: ${env:SHARE_TOKEN_SECRET, ''}
     SHARE_BASE_URL: ${env:SHARE_BASE_URL, 'https://ct3onxgeol.execute-api.us-east-1.amazonaws.com'}
-    DYNAMODB_USERS_TABLE: ${self:service}-users-${self:provider.stage}
-    DYNAMODB_ACTIVITY_TABLE: ${self:service}-activity-${self:provider.stage}
-    DYNAMODB_CONVERSATIONS_TABLE: ${self:service}-conversations-${self:provider.stage}-v2
-    DYNAMODB_MESSAGES_TABLE: ${self:service}-messages-${self:provider.stage}
-    # MirrorGPT Tables
-    DYNAMODB_ARCHETYPE_PROFILES_TABLE: ${self:service}-archetype-profiles-${self:provider.stage}
-    DYNAMODB_MIRROR_MOMENTS_TABLE: ${self:service}-mirror-moments-${self:provider.stage}
-    DYNAMODB_PATTERN_LOOPS_TABLE: ${self:service}-pattern-loops-${self:provider.stage}
-    DYNAMODB_QUIZ_RESULTS_TABLE: ${self:service}-quiz-results-${self:provider.stage}
-    DYNAMODB_QUIZ_QUESTIONS_TABLE: ${self:service}-quiz-questions-${self:provider.stage}
-    DYNAMODB_DEVICE_TOKENS_TABLE: ${self:service}-device-tokens-${self:provider.stage}
-    DYNAMODB_SOUL_PINGS_TABLE: ${self:service}-soul-pings-${self:provider.stage}
-    # Echo Vault Tables
-    DYNAMODB_ECHOES_TABLE: ${self:service}-echoes-${self:provider.stage}
-    DYNAMODB_RECIPIENTS_TABLE: ${self:service}-recipients-${self:provider.stage}
-    DYNAMODB_GUARDIANS_TABLE: ${self:service}-guardians-${self:provider.stage}
-    # Stores cached responses keyed by client-supplied Idempotency-Key.
-    # Read on every write that supports idempotency; written with a 24 h
-    # TTL via the table's expires_at attribute.
-    DYNAMODB_IDEMPOTENCY_TABLE: ${self:service}-idempotency-${self:provider.stage}
-    ECHO_MEDIA_BUCKET: mirror-collective-vault-storage-${self:provider.stage}
     # Route S3 PUTs through the s3-accelerate endpoint. Requires the bucket's
     # AccelerateConfiguration to be Enabled (see resources section). See
     # EchoService._get_s3_kwargs for the client-side switch.
@@ -92,16 +76,6 @@ provider:
     MEDIACONVERT_ROLE_ARN:
       Fn::GetAtt: [ MediaConvertRole, Arn ]
     TRANSCODE_OUTPUT_PREFIX: "transcoded/"
-    # Subscription/IAP Tables
-    DYNAMODB_SUBSCRIPTIONS_TABLE: ${self:service}-subscriptions-${self:provider.stage}
-    DYNAMODB_SUBSCRIPTION_EVENTS_TABLE: ${self:service}-subscription-events-${self:provider.stage}
-    # Reflection Room V1 Tables
-    DYNAMODB_REFLECTION_SESSIONS_TABLE: ${self:service}-reflection-sessions-${self:provider.stage}
-    DYNAMODB_ECHO_LOOP_STATE_TABLE: ${self:service}-echo-loop-state-${self:provider.stage}
-    DYNAMODB_PRACTICE_COMPLETIONS_TABLE: ${self:service}-practice-completions-${self:provider.stage}
-    DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
-    # MirrorGPT Memory — Life Anchors (Phase 2)
-    DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}
     # Feature flags for the MirrorGPT Memory feature. Both ENABLED by default
     # (all stages incl. prod); set the env var to "false" for a stage to
     # kill-switch without a code change.
@@ -264,8 +238,8 @@ provider:
             - s3:AbortMultipartUpload
             - s3:ListMultipartUploadParts
           Resource:
-            - arn:aws:s3:::${self:provider.environment.ECHO_MEDIA_BUCKET}
-            - arn:aws:s3:::${self:provider.environment.ECHO_MEDIA_BUCKET}/*
+            - arn:aws:s3:::${self:custom.names.ECHO_MEDIA_BUCKET}
+            - arn:aws:s3:::${self:custom.names.ECHO_MEDIA_BUCKET}/*
         - Effect: Allow
           Action:
             - ses:SendEmail
@@ -310,7 +284,10 @@ provider:
             - cognito-idp:DeleteUser
             - cognito-idp:GlobalSignOut
           Resource:
-            - arn:aws:cognito-idp:${self:provider.region}:*:userpool/*
+            # This stage's pool only. Staging and production share one AWS
+            # account, so `userpool/*` let either stage's Lambda delete
+            # users in the other's pool (AdminDeleteUser) given a wrong ID.
+            - arn:aws:cognito-idp:${self:provider.region}:*:userpool/${env:COGNITO_USER_POOL_ID}
   logs:
     http: true
   httpApi:
@@ -828,7 +805,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_ECHOES_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_ECHOES_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -877,7 +854,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_RECIPIENTS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_RECIPIENTS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -920,7 +897,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_GUARDIANS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_GUARDIANS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -953,7 +930,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_IDEMPOTENCY_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_IDEMPOTENCY_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -974,7 +951,7 @@ resources:
     EchoVaultMediaBucket:
       Type: AWS::S3::Bucket
       Properties:
-        BucketName: ${self:provider.environment.ECHO_MEDIA_BUCKET}
+        BucketName: ${self:custom.names.ECHO_MEDIA_BUCKET}
         # Transfer Acceleration routes uploads through the nearest
         # CloudFront edge. ~30-400% faster PUTs for users far from
         # us-east-1; safe for users near it too (falls back transparently).
@@ -1039,7 +1016,7 @@ resources:
     EmailAssetsBucket:
       Type: AWS::S3::Bucket
       Properties:
-        BucketName: ${self:provider.environment.EMAIL_ASSETS_BUCKET}
+        BucketName: ${self:custom.names.EMAIL_ASSETS_BUCKET}
         # ACLs disabled; public access granted via the bucket policy below.
         OwnershipControls:
           Rules:
@@ -1062,7 +1039,7 @@ resources:
     EmailAssetsBucketPolicy:
       Type: AWS::S3::BucketPolicy
       Properties:
-        Bucket: ${self:provider.environment.EMAIL_ASSETS_BUCKET}
+        Bucket: ${self:custom.names.EMAIL_ASSETS_BUCKET}
         PolicyDocument:
           Version: '2012-10-17'
           Statement:
@@ -1070,7 +1047,7 @@ resources:
               Effect: Allow
               Principal: '*'
               Action: s3:GetObject
-              Resource: 'arn:aws:s3:::${self:provider.environment.EMAIL_ASSETS_BUCKET}/*'
+              Resource: 'arn:aws:s3:::${self:custom.names.EMAIL_ASSETS_BUCKET}/*'
 
     # IAM role AWS Elemental MediaConvert assumes to read source videos and
     # write transcoded MP4 renditions back into the vault bucket. Referenced by
@@ -1096,7 +1073,7 @@ resources:
                     - s3:GetObject
                     - s3:PutObject
                   Resource:
-                    - 'arn:aws:s3:::${self:provider.environment.ECHO_MEDIA_BUCKET}/*'
+                    - 'arn:aws:s3:::${self:custom.names.ECHO_MEDIA_BUCKET}/*'
 
     # Subscription/IAP Tables
     SubscriptionsTable:
@@ -1104,7 +1081,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_SUBSCRIPTIONS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_SUBSCRIPTIONS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1131,7 +1108,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_SUBSCRIPTION_EVENTS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_SUBSCRIPTION_EVENTS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1166,7 +1143,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_REFLECTION_SESSIONS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_REFLECTION_SESSIONS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1199,7 +1176,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_ECHO_LOOP_STATE_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_ECHO_LOOP_STATE_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1222,7 +1199,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_PRACTICE_COMPLETIONS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_PRACTICE_COMPLETIONS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1256,7 +1233,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_USER_PERSONALIZATION_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_USER_PERSONALIZATION_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1275,7 +1252,7 @@ resources:
       DeletionPolicy: Retain
       UpdateReplacePolicy: Retain
       Properties:
-        TableName: ${self:provider.environment.DYNAMODB_LIFE_ANCHORS_TABLE}
+        TableName: ${self:custom.names.DYNAMODB_LIFE_ANCHORS_TABLE}
         BillingMode: PAY_PER_REQUEST
         PointInTimeRecoverySpecification:
           PointInTimeRecoveryEnabled: true
@@ -1592,6 +1569,34 @@ plugins:
   - serverless-python-requirements
 
 custom:
+  # Physical table/bucket names. Resources and IAM reference these;
+  # the Lambda derives the same names from SERVICE_NAME + STAGE
+  # (src/app/core/resource_names.py; pinned by tests/test_resource_names.py).
+  names:
+    EMAIL_ASSETS_BUCKET: mirror-collective-email-assets-${self:provider.stage}
+    DYNAMODB_USERS_TABLE: ${self:service}-users-${self:provider.stage}
+    DYNAMODB_ACTIVITY_TABLE: ${self:service}-activity-${self:provider.stage}
+    DYNAMODB_CONVERSATIONS_TABLE: ${self:service}-conversations-${self:provider.stage}-v2
+    DYNAMODB_MESSAGES_TABLE: ${self:service}-messages-${self:provider.stage}
+    DYNAMODB_ARCHETYPE_PROFILES_TABLE: ${self:service}-archetype-profiles-${self:provider.stage}
+    DYNAMODB_MIRROR_MOMENTS_TABLE: ${self:service}-mirror-moments-${self:provider.stage}
+    DYNAMODB_PATTERN_LOOPS_TABLE: ${self:service}-pattern-loops-${self:provider.stage}
+    DYNAMODB_QUIZ_RESULTS_TABLE: ${self:service}-quiz-results-${self:provider.stage}
+    DYNAMODB_QUIZ_QUESTIONS_TABLE: ${self:service}-quiz-questions-${self:provider.stage}
+    DYNAMODB_DEVICE_TOKENS_TABLE: ${self:service}-device-tokens-${self:provider.stage}
+    DYNAMODB_SOUL_PINGS_TABLE: ${self:service}-soul-pings-${self:provider.stage}
+    DYNAMODB_ECHOES_TABLE: ${self:service}-echoes-${self:provider.stage}
+    DYNAMODB_RECIPIENTS_TABLE: ${self:service}-recipients-${self:provider.stage}
+    DYNAMODB_GUARDIANS_TABLE: ${self:service}-guardians-${self:provider.stage}
+    DYNAMODB_IDEMPOTENCY_TABLE: ${self:service}-idempotency-${self:provider.stage}
+    ECHO_MEDIA_BUCKET: mirror-collective-vault-storage-${self:provider.stage}
+    DYNAMODB_SUBSCRIPTIONS_TABLE: ${self:service}-subscriptions-${self:provider.stage}
+    DYNAMODB_SUBSCRIPTION_EVENTS_TABLE: ${self:service}-subscription-events-${self:provider.stage}
+    DYNAMODB_REFLECTION_SESSIONS_TABLE: ${self:service}-reflection-sessions-${self:provider.stage}
+    DYNAMODB_ECHO_LOOP_STATE_TABLE: ${self:service}-echo-loop-state-${self:provider.stage}
+    DYNAMODB_PRACTICE_COMPLETIONS_TABLE: ${self:service}-practice-completions-${self:provider.stage}
+    DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
+    DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}
   pythonRequirements:
     # Strip *.pyc, __pycache__, dist-info and bundled tests out of the
     # vendored dependencies.

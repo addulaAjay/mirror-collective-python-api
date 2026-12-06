@@ -20,6 +20,8 @@ import aioboto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from src.app.core.resource_names import resource_name
+
 from ..core.exceptions import InternalServerError, NotFoundError, ValidationError
 from ..core.share_token import (
     build_share_attachment_url,
@@ -275,15 +277,17 @@ class EchoService:
     def __init__(self) -> None:
         """Initialize Echo service"""
         self.region = os.getenv("AWS_REGION", "us-east-1")
-        self.echoes_table = os.getenv("DYNAMODB_ECHOES_TABLE", "echoes")
-        self.recipients_table = os.getenv(
+        self.echoes_table = resource_name("DYNAMODB_ECHOES_TABLE", "echoes")
+        self.recipients_table = resource_name(
             "DYNAMODB_RECIPIENTS_TABLE", "echo_recipients"
         )
-        self.guardians_table = os.getenv("DYNAMODB_GUARDIANS_TABLE", "echo_guardians")
+        self.guardians_table = resource_name(
+            "DYNAMODB_GUARDIANS_TABLE", "echo_guardians"
+        )
         self.endpoint_url = os.getenv("DYNAMODB_ENDPOINT_URL")  # For local DynamoDB
 
         # S3 configuration
-        self.s3_bucket = os.getenv("ECHO_MEDIA_BUCKET", "echo-vault-media")
+        self.s3_bucket = resource_name("ECHO_MEDIA_BUCKET", "echo-vault-media")
         self.presigned_url_expiry = int(
             os.getenv("PRESIGNED_URL_EXPIRY", "3600")
         )  # 1 hour

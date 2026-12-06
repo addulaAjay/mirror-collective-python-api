@@ -12,6 +12,8 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from openai import OpenAI
 
+from src.app.core.resource_names import resource_name
+
 logger = logging.getLogger("app.health_checks")
 
 
@@ -175,8 +177,8 @@ class DatabaseHealthCheck(HealthCheck):
             import os
 
             # Check if DynamoDB table names are configured
-            users_table = os.getenv("DYNAMODB_USERS_TABLE")
-            activity_table = os.getenv("DYNAMODB_ACTIVITY_TABLE")
+            users_table = resource_name("DYNAMODB_USERS_TABLE", "")
+            activity_table = resource_name("DYNAMODB_ACTIVITY_TABLE", "")
 
             if not users_table or not activity_table:
                 return {
