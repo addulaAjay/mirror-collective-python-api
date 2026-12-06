@@ -42,6 +42,10 @@ provider:
     SNS_IOS_APP_ARN: ${ssm:/mirror-collective/${self:provider.stage}/sns/ios-app-arn, ''}
     SNS_ANDROID_APP_ARN: ${ssm:/mirror-collective/${self:provider.stage}/sns/android-app-arn, ''}
     SES_SENDER_EMAIL: ${env:SES_SENDER_EMAIL, 'app@themirrorcollective.com'}
+    # Comma-separated addresses / @domains allowed to receive app email.
+    # Empty = unrestricted (production). Staging sets it so test echoes never
+    # reach real recipients (email_service.recipient_allowed).
+    EMAIL_RECIPIENT_ALLOWLIST: ${env:EMAIL_RECIPIENT_ALLOWLIST, ''}
     APP_NAME: "Mirror Collective"
     APP_URL: ${env:APP_URL, 'https://mirrorcollective.com'}
     # Public brand-asset bucket for the rich echo-share emails. Email clients

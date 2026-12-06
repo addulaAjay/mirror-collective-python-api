@@ -260,6 +260,10 @@ jobs:
         # STAGING_* repo variable to "false" to hide one on staging too.
         ECHO_INBOX_ENABLED: ${{ vars.STAGING_ECHO_INBOX_ENABLED || 'true' }}
         REFLECTION_ROOM_ENABLED: ${{ vars.STAGING_REFLECTION_ROOM_ENABLED || 'true' }}
+        # Staging never emails real people. Unset repo variable falls back
+        # to the company domain; add tester addresses to
+        # STAGING_EMAIL_RECIPIENT_ALLOWLIST (comma-separated) as needed.
+        EMAIL_RECIPIENT_ALLOWLIST: ${{ vars.STAGING_EMAIL_RECIPIENT_ALLOWLIST || '@themirrorcollective.com' }}
 
     # Upload the rich-email brand images to the public bucket the deploy just
     # created (mirror-collective-email-assets-<stage>). Runs from the repo
