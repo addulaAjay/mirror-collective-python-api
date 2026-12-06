@@ -1,32 +1,48 @@
-"""Reflection Room V1 — practice completion routes (spec §6.4).
+"""Reflection Room rr-1.1 practice routes (handoff V1.1 §11–§14).
 
-Routes:
-  POST  /practice/complete                     — log completion + helpful vote
-  PATCH /practice/complete/{completion_id}/helpful  — late helpful update
+Routes (mounted at ``/api``):
+  POST  /echo/recommend-practice                      one practice for a family
+  POST  /practice/complete                            idempotent completion
+  PATCH /practice/completions/{completion_id}/feedback  helpful true|false|null
+  PATCH /practice/complete/{completion_id}/helpful    legacy alias of feedback
+
+Bodies are bare JSON (no ``{success, data}`` envelope): the app reads them at
+the top level (src/features/reflection-room/v11/client.ts). Typed failures
+are ``{error, message, next_eligible_at}`` with ``error`` one of
+``stale_snapshot``, ``cooldown_active``, ``no_eligible_practice`` (the codes
+the app branches on) or another stable snake_case code.
+
+These replace the V1 routes on the same paths. Reflection Room has no real
+users yet, so older app builds' V1 practice screens stop working; accepted.
+Completions and votes never change loop scores (handoff §5).
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, confloat
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
-from ..core.exceptions import NotFoundError, SessionExpired
 from ..core.idempotency import MAX_CLIENT_KEY_LEN
 from ..core.security import get_current_user
-from ..models.practice_completion import PracticeCompletion
-from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
+from ..models.practice_record import Completion, Recommendation, to_iso
+from ..repositories.pattern_observation_repo import PatternObservationRepo
+from ..repositories.pattern_snapshot_repo import PatternSnapshotRepo
 from ..repositories.practice_completion_repo import PracticeCompletionRepo
-from ..repositories.reflection_session_repo import ReflectionSessionRepo
+from ..repositories.practice_record_repo import PracticeRecordRepo
 from ..repositories.user_personalization_repo import UserPersonalizationRepo
-from ..services.echo.snapshot_service import V1_SUPPORTED_LOOPS, build_snapshot
-from ..services.idempotency_service import IdempotencyService, get_idempotency_service
-from ..services.practice.personalization_loader import load_personalization_defaults
-from ..services.practice.personalizer import bucket_for_now
-from ..services.reflection.session_lifecycle import is_active
+from ..services.patterns.contract import LoopFamily, TrendState
+from ..services.patterns.practice_service import (
+    CompleteInput,
+    PracticeError,
+    PracticeService,
+    RecommendInput,
+)
+from ..services.patterns.snapshot_service import PatternSnapshotService
 from ..services.telemetry.reflection_events import (
     EVENT_PRACTICE_COMPLETE,
     EVENT_PRACTICE_HELPFUL,
@@ -38,425 +54,345 @@ from ..services.telemetry.reflection_events import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Practice"])
+router = APIRouter(tags=["Reflection Room rr-1.1 practice"])
 
-# Idempotency route namespace for POST /practice/complete. The client-supplied
-# completion_event_id is scoped under (user_id, this route) so a token cannot
-# collide with another route's cache or another user's namespace.
-_COMPLETE_ROUTE_ID = "complete_practice"
-
-
-# ============================================================
-# Pydantic models (spec §5.3)
-# ============================================================
+Clock = Callable[[], datetime]
+SourceScreen = Literal["mirror_moment", "echo_map"]
+_Id = Field(min_length=1, max_length=MAX_CLIENT_KEY_LEN)
 
 
-LoopId = Literal[
-    "pressure", "overwhelm", "grief", "self_silencing", "agency", "transition"
-]
-ToneState = Literal["rising", "steady", "softening"]
-IntensityLabel = Literal["High", "Medium", "Low"]
+# ── wire models (mirrored by the app's v11/types.ts) ─────────────────────────
+
+
+class RecommendPracticeRequest(BaseModel):
+    snapshot_id: str = _Id
+    loop_family: LoopFamily
+    trend_state: Optional[TrendState]  # required key; null = Building history
+    source_screen: SourceScreen
+
+
+class PracticeOut(BaseModel):
+    id: str
+    title: str
+    type: str
+    duration_sec: int
+    steps: list[str]
+
+
+class RecommendPracticeResponse(BaseModel):
+    recommendation_id: str
+    snapshot_id: str
+    loop_family: LoopFamily
+    trend_state: Optional[TrendState]
+    config_version: str
+    practice: PracticeOut
 
 
 class CompletePracticeRequest(BaseModel):
-    session_id: str
-    loop_id: LoopId
-    tone_state: ToneState
-    practice_id: str
-    rule_id: str
+    completion_event_id: str = _Id
+    recommendation_id: str = _Id
+    snapshot_id: str = _Id
+    practice_id: str = _Id
+    source_screen: SourceScreen
     helpful: Optional[bool] = None
-    completed_at: Optional[str] = None
-    # Client-generated dedup token (UUID). When present, a retried or
-    # double-tapped submission with the same value replays the original
-    # response verbatim instead of recording a second completion + cooldown.
-    completion_event_id: Optional[str] = None
-
-
-class LoopStateOut(BaseModel):
-    loop_id: LoopId
-    tone_state: ToneState
-    intensity_score: confloat(ge=0.0, le=1.0)
-    intensity_label: IntensityLabel
-    last_seen: str
-    recently_changed: bool = False
-    narrative_stage: Optional[str] = None
-    icon: Optional[str] = None
-    reflection_line: Optional[str] = None
-
-
-class MotifContextOut(BaseModel):
-    motif_id: str
-    room_skin: str
-
-
-class SnapshotOut(BaseModel):
-    session_id: str
-    motif_context: MotifContextOut
-    loops: List[LoopStateOut]
-    updated_at: str
 
 
 class CompletePracticeResponse(BaseModel):
     completion_id: str
-    # Optional: PATCH /practice/complete/{id}/helpful may run against an
-    # expired session (late vote days after the practice). The completion
-    # update + telemetry still apply; the caller just doesn't get a refreshed
-    # snapshot. POST /practice/complete always returns one (active session
-    # required).
-    snapshot: Optional[SnapshotOut] = None
+    completed_at: str
 
 
-class UpdateHelpfulRequest(BaseModel):
+class FeedbackRequest(BaseModel):
+    helpful: Optional[bool]  # required key; null clears the vote
+
+
+class FeedbackResponse(BaseModel):
+    completion_id: str
+    helpful: Optional[bool]
+    completed_at: str
+
+
+class LegacyHelpfulRequest(BaseModel):
     helpful: bool
 
 
-# ============================================================
-# Dependency injection
-# ============================================================
+# ── dependencies ──────────────────────────────────────────────────────────────
 
 
-def get_reflection_session_repo() -> ReflectionSessionRepo:
-    return ReflectionSessionRepo()
+def get_practice_service() -> PracticeService:
+    snapshots = PatternSnapshotService(
+        PatternObservationRepo(), snapshots=PatternSnapshotRepo()
+    )
+    return PracticeService(
+        PracticeRecordRepo(), snapshots=snapshots, prefs=UserPersonalizationRepo()
+    )
 
 
-def get_echo_loop_state_repo() -> EchoLoopStateRepo:
-    return EchoLoopStateRepo()
-
-
-def get_practice_completion_repo() -> PracticeCompletionRepo:
+def get_legacy_completion_repo() -> PracticeCompletionRepo:
     return PracticeCompletionRepo()
-
-
-def get_user_personalization_repo() -> UserPersonalizationRepo:
-    return UserPersonalizationRepo()
 
 
 def get_telemetry_emitter() -> TelemetryEmitter:
     return get_default_emitter()
 
 
-def get_idempotency() -> IdempotencyService:
-    return get_idempotency_service()
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-# ============================================================
-# Helpers
-# ============================================================
+def get_clock() -> Clock:
+    return _utc_now
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+# ── helpers ───────────────────────────────────────────────────────────────────
 
 
-def _normalize_event_id(raw: Optional[str]) -> Optional[str]:
-    """Validate the client dedup token. Returns the trimmed key, or None when
-    absent/blank (dedup is opt-in). Raises 400 on an oversize key, mirroring
-    the Idempotency-Key header contract in core.idempotency.
-    """
-    if not raw:
-        return None
-    key = raw.strip()
-    if not key:
-        return None
+def _user_id(current_user: Dict[str, Any]) -> str:
+    user_id = current_user.get("id") or current_user.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="missing user id in claims")
+    return str(user_id)
+
+
+def _error(
+    code: str,
+    status_code: int,
+    message: str,
+    next_eligible_at: Optional[datetime] = None,
+    now: Optional[datetime] = None,
+) -> JSONResponse:
+    body: Dict[str, Any] = {"error": code, "message": message}
+    headers: Dict[str, str] = {}
+    if next_eligible_at is not None:
+        body["next_eligible_at"] = to_iso(next_eligible_at)
+        elapsed_from = now or _utc_now()
+        wait = max(int((next_eligible_at - elapsed_from).total_seconds()), 0)
+        headers["Retry-After"] = str(wait)
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
+
+
+def _from_practice_error(exc: PracticeError, now: datetime) -> JSONResponse:
+    return _error(exc.code, exc.status_code, exc.message, exc.next_eligible_at, now)
+
+
+def _idempotency_key(raw: Optional[str]) -> Optional[str]:
+    key = (raw or "").strip()
+    return key or None
+
+
+def _recommendation_body(rec: Recommendation) -> Dict[str, Any]:
+    return RecommendPracticeResponse(
+        recommendation_id=rec.recommendation_id,
+        snapshot_id=rec.snapshot_id,
+        loop_family=rec.loop_family,  # type: ignore[arg-type]
+        trend_state=rec.trend_state,  # type: ignore[arg-type]
+        config_version=rec.config_version,
+        practice=PracticeOut(**rec.practice.to_dict()),
+    ).model_dump()
+
+
+def _emit_vote(
+    telemetry: TelemetryEmitter, user_id: str, completion: Completion
+) -> None:
+    if completion.helpful is None:
+        return
+    telemetry.emit(
+        EVENT_PRACTICE_HELPFUL if completion.helpful else EVENT_PRACTICE_NOT_HELPFUL,
+        user_hash=hash_user_id(user_id),
+        practice_id=completion.practice_id,
+        loop_family=completion.loop_family,
+    )
+
+
+# ── POST /echo/recommend-practice ─────────────────────────────────────────────
+
+
+@router.post(
+    "/echo/recommend-practice",
+    response_model=None,
+    summary="Recommend one practice for the selected family (rr-1.1)",
+    description=(
+        "Handoff V1.1 §11, §13. Requires an Idempotency-Key header. 409 "
+        "stale_snapshot when snapshot_id is not the user's current snapshot; "
+        "409 cooldown_active (+next_eligible_at) or no_eligible_practice when "
+        "no practice can be offered. A replay with the same key returns the "
+        "original recommendation."
+    ),
+)
+async def recommend_practice(
+    request: RecommendPracticeRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    service: PracticeService = Depends(get_practice_service),
+    clock: Clock = Depends(get_clock),
+) -> Any:
+    user_id = _user_id(current_user)
+    key = _idempotency_key(idempotency_key)
+    if key is None:
+        return _error("idempotency_key_required", 400, "Idempotency-Key is required")
     if len(key) > MAX_CLIENT_KEY_LEN:
-        raise HTTPException(
-            status_code=400,
-            detail=f"completion_event_id exceeds {MAX_CLIENT_KEY_LEN} chars",
-        )
-    return key
+        return _error("invalid_idempotency_key", 400, "Idempotency-Key is too long")
 
-
-def _parse_iso(s: Optional[str]) -> Optional[datetime]:
-    if not s:
-        return None
+    req = RecommendInput(
+        snapshot_id=request.snapshot_id,
+        loop_family=request.loop_family,
+        trend_state=request.trend_state,
+        source_screen=request.source_screen,
+    )
+    now = clock()
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
-    except ValueError:
-        return None
+        rec = await service.recommend(user_id, req, key, now)
+    except PracticeError as exc:
+        logger.info("rr-1.1 recommend unavailable code=%s", exc.code)
+        return _from_practice_error(exc, now)
+    return _recommendation_body(rec)
 
 
-async def _build_snapshot_out(
-    user_id: str,
-    session_id: str,
-    sessions: ReflectionSessionRepo,
-    loop_states: EchoLoopStateRepo,
-) -> SnapshotOut:
-    snapshot = await build_snapshot(
-        user_id=user_id,
-        session_id=session_id,
-        sessions_repo=sessions,
-        loop_state_repo=loop_states,
-    )
-    return SnapshotOut(
-        session_id=snapshot.session_id,
-        motif_context=MotifContextOut(
-            motif_id=snapshot.motif_id, room_skin=snapshot.room_skin
-        ),
-        loops=[
-            LoopStateOut(
-                loop_id=l.loop_id,
-                tone_state=l.tone_state,
-                intensity_score=l.intensity_score,
-                intensity_label=l.intensity_label,
-                last_seen=l.last_seen,
-                recently_changed=l.recently_changed,
-                narrative_stage=l.narrative_stage,
-                icon=l.icon,
-                reflection_line=l.reflection_line,
-            )
-            for l in snapshot.loops
-        ],
-        updated_at=snapshot.updated_at,
-    )
-
-
-# ============================================================
-# POST /practice/complete
-# ============================================================
+# ── POST /practice/complete ───────────────────────────────────────────────────
 
 
 @router.post(
     "/practice/complete",
-    response_model=Dict[str, Any],
-    summary="Log a practice completion + optional helpful vote",
+    response_model=None,
+    summary="Record a practice completion once (rr-1.1)",
     description=(
-        "Spec §6.4. Inserts a completion row, updates personalization, "
-        "emits telemetry, and returns the refreshed snapshot inline. "
-        "Completions and helpful votes never change pattern scores (handoff "
-        "V1.1 §5). Idempotency: clients MAY send "
-        "``completion_event_id`` so a retried/double-tapped submission replays "
-        "the original response and records exactly one completion + cooldown."
+        "Handoff V1.1 §13. Idempotent on completion_event_id (the "
+        "Idempotency-Key header, when sent, must equal it). A duplicate "
+        "returns the original completion. Never changes loop scores."
     ),
 )
 async def complete_practice(
     request: CompletePracticeRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     current_user: Dict[str, Any] = Depends(get_current_user),
-    sessions: ReflectionSessionRepo = Depends(get_reflection_session_repo),
-    loop_states: EchoLoopStateRepo = Depends(get_echo_loop_state_repo),
-    completions: PracticeCompletionRepo = Depends(get_practice_completion_repo),
-    prefs: UserPersonalizationRepo = Depends(get_user_personalization_repo),
+    service: PracticeService = Depends(get_practice_service),
     telemetry: TelemetryEmitter = Depends(get_telemetry_emitter),
-    idempotency: IdempotencyService = Depends(get_idempotency),
-):
-    """Log a practice completion (spec §6.4). Side effects in order:
-    1. Insert into ``mc_practice_completions``.
-    2. Update ``mc_user_personalization`` (recent_use, time_of_day_history,
-       optional helpfulness vote).
-    3. Emit telemetry events.
-    4. Recompute and return the snapshot inline.
-
-    Handoff V1.1 §5: a practice completion or helpfulness vote never changes
-    pattern strength or trend. The V1 −0.10-per-helpful delta was removed;
-    helpfulness only feeds practice ranking (personalization).
-
-    Dedup: when ``completion_event_id`` is supplied, the first submission's
-    response is cached under ``(user_id, complete_practice, event_id)``. A
-    retry with the same token returns that cached response before any side
-    effect runs, so exactly one completion row + one cooldown delta is ever
-    recorded (spec §6.4 double-tap guard).
-    """
-    user_id = current_user.get("id") or current_user.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="missing user id in claims")
-
-    # Idempotency guard — replay the cached response before touching any
-    # side effect (completion insert, cooldown delta, telemetry).
-    dedup_key = _normalize_event_id(request.completion_event_id)
-    if dedup_key:
-        cached = await idempotency.get_cached(
-            user_id=user_id, route=_COMPLETE_ROUTE_ID, client_key=dedup_key
-        )
-        if cached is not None:
-            logger.info(
-                "practice.complete idempotency HIT user=%s event=%s",
-                user_id,
-                dedup_key,
-            )
-            return cached["body"]
-
-    if request.loop_id not in V1_SUPPORTED_LOOPS:
-        raise HTTPException(
-            status_code=400, detail=f"loop_id '{request.loop_id}' not supported"
+    clock: Clock = Depends(get_clock),
+) -> Any:
+    user_id = _user_id(current_user)
+    event_id = request.completion_event_id.strip()
+    header_key = _idempotency_key(idempotency_key)
+    if header_key is not None and header_key != event_id:
+        return _error(
+            "idempotency_key_mismatch",
+            400,
+            "Idempotency-Key must equal completion_event_id",
         )
 
-    # Resolve session for tz + sanity (404 if it doesn't exist).
-    session = await sessions.get(request.session_id)
-    if session is None or session.user_id != user_id:
-        raise NotFoundError(f"session not found: {request.session_id}")
-    # Expired session → user must take the quiz again before logging practices.
-    if not is_active(session):
-        raise SessionExpired()
-
-    completed_dt = _parse_iso(request.completed_at) or datetime.now(timezone.utc)
-    completed_iso = completed_dt.isoformat().replace("+00:00", "Z")
-
-    # 1) Insert completion row.
-    completion = PracticeCompletion(
-        user_id=user_id,
-        session_id=request.session_id,
-        loop_id=request.loop_id,
-        tone_state=request.tone_state,
+    req = CompleteInput(
+        completion_event_id=event_id,
+        recommendation_id=request.recommendation_id,
+        snapshot_id=request.snapshot_id,
         practice_id=request.practice_id,
-        rule_id=request.rule_id,
+        source_screen=request.source_screen,
         helpful=request.helpful,
-        completed_at=completed_iso,
     )
-    await completions.put(completion)
+    now = clock()
+    try:
+        result = await service.complete(user_id, req, now)
+    except PracticeError as exc:
+        return _from_practice_error(exc, now)
 
-    # 2) Update user personalization.
-    defaults = load_personalization_defaults()
-    bucket = bucket_for_now(
-        completed_dt,
-        session.user_tz or "America/New_York",
-        defaults.time_of_day_buckets,
-    )
-    await prefs.record_completion(
-        user_id=user_id,
-        practice_id=request.practice_id,
-        time_of_day_bucket=bucket,
-    )
-    if request.helpful is not None:
-        await prefs.record_helpfulness(
-            user_id=user_id,
-            practice_id=request.practice_id,
-            helpful=request.helpful,
-            ts=completed_iso,
-        )
-
-    # 3) Telemetry.
-    user_hash = hash_user_id(user_id)
-    telemetry.emit(
-        EVENT_PRACTICE_COMPLETE,
-        user_hash=user_hash,
-        loop_id=request.loop_id,
-        tone_state=request.tone_state,
-        practice_id=request.practice_id,
-        rule_id=request.rule_id,
-    )
-    if request.helpful is True:
+    completion = result.completion
+    if result.created:  # a replay emits nothing new
         telemetry.emit(
-            EVENT_PRACTICE_HELPFUL,
-            user_hash=user_hash,
-            practice_id=request.practice_id,
-            rule_id=request.rule_id,
+            EVENT_PRACTICE_COMPLETE,
+            user_hash=hash_user_id(user_id),
+            practice_id=completion.practice_id,
+            loop_family=completion.loop_family,
         )
-    elif request.helpful is False:
-        telemetry.emit(
-            EVENT_PRACTICE_NOT_HELPFUL,
-            user_hash=user_hash,
-            practice_id=request.practice_id,
-            rule_id=request.rule_id,
-        )
+        _emit_vote(telemetry, user_id, completion)
+    return CompletePracticeResponse(
+        completion_id=completion.completion_id,
+        completed_at=to_iso(completion.completed_at),
+    ).model_dump()
 
-    # 4) Refresh snapshot (read-only; scores are unchanged by completion).
-    snapshot_out = await _build_snapshot_out(
-        user_id, request.session_id, sessions, loop_states
+
+# ── PATCH /practice/completions/{completion_id}/feedback ──────────────────────
+
+
+async def _apply_feedback(
+    user_id: str,
+    completion_id: str,
+    helpful: Optional[bool],
+    service: PracticeService,
+    telemetry: TelemetryEmitter,
+    now: datetime,
+) -> Optional[Completion]:
+    updated = await service.set_feedback(user_id, completion_id, helpful, now)
+    if updated is not None:
+        _emit_vote(telemetry, user_id, updated)
+    return updated
+
+
+@router.patch(
+    "/practice/completions/{completion_id}/feedback",
+    response_model=None,
+    summary="Set or clear the helpful vote on an owned completion (rr-1.1)",
+    description=(
+        "Handoff V1.1 §13. helpful true|false|null replaces the previous vote "
+        "for ranking. Does not create a completion or extend the cooldown."
+    ),
+)
+async def set_feedback(
+    completion_id: str,
+    request: FeedbackRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    service: PracticeService = Depends(get_practice_service),
+    telemetry: TelemetryEmitter = Depends(get_telemetry_emitter),
+    clock: Clock = Depends(get_clock),
+) -> Any:
+    user_id = _user_id(current_user)
+    updated = await _apply_feedback(
+        user_id, completion_id, request.helpful, service, telemetry, clock()
     )
-
-    response = CompletePracticeResponse(
-        completion_id=completion.completion_id, snapshot=snapshot_out
-    )
-    body = {
-        "success": True,
-        "data": response.model_dump(),
-        "message": "Practice completion logged",
-    }
-
-    # Record the response so a retry with the same completion_event_id
-    # replays it verbatim (see the guard at the top of the handler). Best
-    # effort — a cache failure must not fail the write we already committed.
-    if dedup_key:
-        await idempotency.cache(
-            user_id=user_id,
-            route=_COMPLETE_ROUTE_ID,
-            client_key=dedup_key,
-            status_code=200,
-            body=body,
-        )
-
-    return body
+    if updated is None:
+        return _error("completion_not_found", 404, "Completion not found")
+    return FeedbackResponse(
+        completion_id=updated.completion_id,
+        helpful=updated.helpful,
+        completed_at=to_iso(updated.completed_at),
+    ).model_dump()
 
 
-# ============================================================
-# PATCH /practice/complete/{completion_id}/helpful
-# ============================================================
+# ── PATCH /practice/complete/{completion_id}/helpful (legacy alias) ───────────
 
 
 @router.patch(
     "/practice/complete/{completion_id}/helpful",
     response_model=Dict[str, Any],
-    summary="Late helpful vote for an existing completion",
+    summary="Legacy alias of the feedback route",
     description=(
-        "Spec §6.6. completion_id contains '#'; clients MUST URL-encode the "
-        "path segment. Mirrors POST /practice/complete's downstream effects."
+        "Kept until every app build uses PATCH /practice/completions/{id}/"
+        "feedback. rr-1.1 completions are updated through the same path; a V1 "
+        "completion id ('<ts>#<uuid>', URL-encoded) updates the V1 row."
     ),
 )
-async def update_helpful(
+async def update_helpful_alias(
     completion_id: str,
-    request: UpdateHelpfulRequest,
+    request: LegacyHelpfulRequest,
     current_user: Dict[str, Any] = Depends(get_current_user),
-    sessions: ReflectionSessionRepo = Depends(get_reflection_session_repo),
-    loop_states: EchoLoopStateRepo = Depends(get_echo_loop_state_repo),
-    completions: PracticeCompletionRepo = Depends(get_practice_completion_repo),
-    prefs: UserPersonalizationRepo = Depends(get_user_personalization_repo),
+    service: PracticeService = Depends(get_practice_service),
+    legacy: PracticeCompletionRepo = Depends(get_legacy_completion_repo),
     telemetry: TelemetryEmitter = Depends(get_telemetry_emitter),
-):
-    """Late helpful vote (spec §6.6).
-
-    Used when the user dismisses the helpfulness prompt during the initial
-    POST and votes later. The personalization update fires here
-    too, so the path mirrors the initial completion's downstream effects.
-    The vote never changes pattern scores (handoff V1.1 §5).
-
-    **FE note:** ``completion_id`` is formatted as ``"<ts_iso>#<uuid>"`` per
-    spec §3.3. Clients MUST URL-encode the segment (``#`` → ``%23``) before
-    putting it in the path; otherwise the ``#`` is parsed as a URI fragment.
-    """
-    user_id = current_user.get("id") or current_user.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="missing user id in claims")
-
-    updated = await completions.update_helpful(
-        user_id=user_id, completion_id=completion_id, helpful=request.helpful
+    clock: Clock = Depends(get_clock),
+) -> Any:
+    user_id = _user_id(current_user)
+    updated = await _apply_feedback(
+        user_id, completion_id, request.helpful, service, telemetry, clock()
     )
-    if updated is None:
-        raise NotFoundError(f"completion not found: {completion_id}")
-
-    # Mirror the POST: record helpfulness for ranking and emit telemetry.
-    now = datetime.now(timezone.utc)
-    await prefs.record_helpfulness(
-        user_id=user_id,
-        practice_id=updated.practice_id,
-        helpful=request.helpful,
-        ts=now.isoformat().replace("+00:00", "Z"),
-    )
-    user_hash = hash_user_id(user_id)
-    telemetry.emit(
-        EVENT_PRACTICE_HELPFUL if request.helpful else EVENT_PRACTICE_NOT_HELPFUL,
-        user_hash=user_hash,
-        practice_id=updated.practice_id,
-        rule_id=updated.rule_id,
-    )
-
-    # Late-vote tolerance: if the session has expired, skip the snapshot
-    # refresh and return the completion alone. The vote and telemetry above
-    # already applied.
-    snapshot_out: Optional[SnapshotOut]
-    try:
-        snapshot_out = await _build_snapshot_out(
-            user_id, updated.session_id, sessions, loop_states
+    found = updated is not None
+    if not found:
+        found = (
+            await legacy.update_helpful(
+                user_id=user_id, completion_id=completion_id, helpful=request.helpful
+            )
+            is not None
         )
-    except (NotFoundError, SessionExpired):
-        snapshot_out = None
-
-    response = CompletePracticeResponse(
-        completion_id=updated.completion_id, snapshot=snapshot_out
-    )
+    if not found:
+        return _error("completion_not_found", 404, "Completion not found")
     return {
         "success": True,
-        "data": response.model_dump(exclude_none=True),
+        "data": {"completion_id": completion_id},
         "message": "Helpfulness updated",
     }

@@ -1,8 +1,10 @@
 """Reflection Room V1 practice recommendation routes (legacy).
 
-Routes:
-  POST /echo/recommend-practice      — V1, reads mc_echo_loop_state; replaced by
-                                       the rr-1.1 snapshot-based recommender (B7)
+No routes remain here; the router and its dependency providers are kept
+for existing imports.
+
+POST /echo/recommend-practice is now the rr-1.1 snapshot-based recommender in
+``practice_routes.py``.
 
 The dev-only loop-state seeder (POST /dev/echo/loop-state) was removed: its
 gate read ENVIRONMENT, which the deployed stack never sets, and rr-1.1 loop
@@ -17,17 +19,15 @@ Filename ``echo_v1_routes.py`` avoids colliding with the existing
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Literal, Optional
+from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, confloat, conint
 
-from ..core.security import get_current_user
 from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
 from ..repositories.practice_completion_repo import PracticeCompletionRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
 from ..repositories.user_personalization_repo import UserPersonalizationRepo
-from ..services.practice.recommender import recommend
 from ..services.telemetry.reflection_events import TelemetryEmitter, get_default_emitter
 
 logger = logging.getLogger(__name__)
@@ -111,72 +111,3 @@ def get_user_personalization_repo() -> UserPersonalizationRepo:
 
 def get_telemetry_emitter() -> TelemetryEmitter:
     return get_default_emitter()
-
-
-# ============================================================
-# POST /echo/recommend-practice (spec §6.3)
-# ============================================================
-
-
-@router.post(
-    "/echo/recommend-practice",
-    response_model=Dict[str, Any],
-    summary="Recommend a practice for an active loop",
-    description=(
-        "Returns one ranked 1–2 minute practice (spec §6.3). With V1 default "
-        "fallback_enabled=true, callers see at most:\n\n"
-        "* 200 — practice payload\n"
-        "* 400 LOOP_NOT_SUPPORTED — selected_loop outside V1 set\n"
-        "* 404 NO_ACTIVE_LOOPS — selected_loop=null and nothing active\n"
-        "* 409 FALLBACK_ON_COOLDOWN — Retry-After header included"
-    ),
-)
-async def recommend_practice(
-    request: RecommendPracticeRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user),
-    sessions: ReflectionSessionRepo = Depends(get_reflection_session_repo),
-    loop_states: EchoLoopStateRepo = Depends(get_echo_loop_state_repo),
-    completions: PracticeCompletionRepo = Depends(get_practice_completion_repo),
-    prefs: UserPersonalizationRepo = Depends(get_user_personalization_repo),
-):
-    """Return one ranked 1-2 minute practice for an active loop."""
-    user_id = current_user.get("id") or current_user.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="missing user id in claims")
-
-    # AllCandidatesFiltered + FallbackOnCooldown propagate to the central
-    # error handler, which emits the envelope with errorCode + Retry-After
-    # header automatically (see error_handlers.py).
-    result = await recommend(
-        user_id=user_id,
-        session_id=request.session_id,
-        selected_loop=request.selected_loop,
-        surface=request.surface,
-        sessions_repo=sessions,
-        loop_state_repo=loop_states,
-        completions_repo=completions,
-        prefs_repo=prefs,
-    )
-
-    response_body = RecommendPracticeResponse(
-        pattern=PatternInfoOut(
-            loop_id=result.pattern.loop_id,
-            strength=result.pattern.strength,
-            trend=result.pattern.trend,
-            last_seen=result.pattern.last_seen,
-        ),
-        practice=PracticePayloadOut(
-            id=result.practice.id,
-            title=result.practice.title,
-            type=result.practice.type,
-            duration_sec=result.practice.duration_sec,
-            steps=list(result.practice.steps),
-        ),
-        rule_id=result.rule_id,
-        private_mode_active=result.private_mode_active,
-    )
-    return {
-        "success": True,
-        "data": response_body.model_dump(),
-        "message": "Practice recommended successfully",
-    }

@@ -46,6 +46,8 @@ COPY_TABLES: Tuple[TableSpec, ...] = (
     # Published snapshots derived from those observations.
     TableSpec("DYNAMODB_PATTERN_SNAPSHOTS_TABLE"),
     TableSpec("DYNAMODB_PRACTICE_COMPLETIONS_TABLE"),
+    # rr-1.1 practice recommendations + completions (cooldowns, votes).
+    TableSpec("DYNAMODB_PRACTICE_RECORDS_TABLE"),
     TableSpec("DYNAMODB_USER_PERSONALIZATION_TABLE"),
     TableSpec("DYNAMODB_LIFE_ANCHORS_TABLE"),
 )

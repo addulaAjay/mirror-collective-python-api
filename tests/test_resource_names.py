@@ -36,6 +36,9 @@ LIVE_PRODUCTION_V2 = {
     "DYNAMODB_PRACTICE_COMPLETIONS_TABLE": (
         f"{SERVICE}-practice-completions-production-v2"
     ),
+    # Reflection Room V1.1 practice records — not yet deployed; added with
+    # its table.
+    "DYNAMODB_PRACTICE_RECORDS_TABLE": f"{SERVICE}-practice-records-production-v2",
     "DYNAMODB_QUIZ_QUESTIONS_TABLE": f"{SERVICE}-quiz-questions-production-v2",
     "DYNAMODB_QUIZ_RESULTS_TABLE": f"{SERVICE}-quiz-results-production-v2",
     "DYNAMODB_RECIPIENTS_TABLE": f"{SERVICE}-recipients-production-v2",

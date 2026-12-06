@@ -1,14 +1,12 @@
-"""Integration tests for the legacy V1 recommend-practice route.
+"""Regression tests: the dev V1 loop-state seeder stays removed.
 
-The dev loop-state seeder (POST /dev/echo/loop-state) was removed.
+POST /echo/recommend-practice (rr-1.1) is covered by tests/test_practice_routes.py.
 
 GET /echo/snapshot (rr-1.1) is covered by tests/test_echo_snapshot_routes.py.
 """
 
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator
 
 import pytest
@@ -23,9 +21,6 @@ from src.app.api.echo_v1_routes import (
 )
 from src.app.core.security import get_current_user
 from src.app.handler import app
-from src.app.models.echo_loop_state import EchoLoopState
-from src.app.models.practice_completion import PracticeCompletion
-from src.app.models.reflection_session import ReflectionSession
 from src.app.repositories.echo_loop_state_repo import EchoLoopStateRepo
 from src.app.repositories.practice_completion_repo import PracticeCompletionRepo
 from src.app.repositories.reflection_session_repo import (
@@ -116,45 +111,6 @@ def client(repos: Dict[str, Any], emitter: _SpyEmitter) -> Iterator[TestClient]:
         app.dependency_overrides.pop(get_telemetry_emitter, None)
 
 
-def _seed_session(repos, **overrides) -> ReflectionSession:
-    base: Dict[str, Any] = dict(
-        user_id="test-user-123",
-        motif_id="spiral",
-        motif_name="Spiral",
-        room_skin="Spiral Room",
-        motif_payload={"override_allowed": False},
-        quiz_answers={
-            "q1": "hopeful",
-            "q2": "inspiration",
-            "q3": "spiral",
-            "q4": "insight",
-        },
-        scores={"evolution": 5},
-        user_tz="America/New_York",
-        expires_at="2099-01-01T00:00:00Z",
-        created_at="2026-05-03T10:00:00Z",
-    )
-    base.update(overrides)
-    session = ReflectionSession(**base)
-    asyncio.run(repos["sessions"].put(session))
-    return session
-
-
-def _seed_loop(repos, **overrides) -> EchoLoopState:
-    base: Dict[str, Any] = dict(
-        user_id="test-user-123",
-        loop_id="pressure",
-        tone_state="rising",
-        intensity_score=0.74,
-        intensity_label="High",
-        last_seen="2026-05-03T20:10:00Z",
-    )
-    base.update(overrides)
-    state = EchoLoopState(**base)
-    asyncio.run(repos["loop_states"].upsert(state))
-    return state
-
-
 # ============================================================
 # POST /dev/echo/loop-state — removed (V1.1 loop data comes only from chat)
 # ============================================================
@@ -187,149 +143,3 @@ class TestDevSeedEndpointRemoved:
     def test_no_dev_route_is_registered(self):
         paths = {getattr(r, "path", "") for r in app.routes}
         assert not [p for p in paths if p.startswith("/api/dev/")]
-
-
-# ============================================================
-# POST /echo/recommend-practice
-# ============================================================
-
-
-class TestRecommendPracticeEndpoint:
-    def test_happy_path_pressure_rising(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={"session_id": session.session_id, "surface": "echo_signature"},
-        )
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert data["pattern"]["loop_id"] == "pressure"
-        assert data["rule_id"] == "pressure_loop_v1"
-        assert data["practice"]["id"] in {
-            "breath_4_6",
-            "reappraisal_alt_intent",
-            "one_percent_first_sentence",
-        }
-        assert data["private_mode_active"] is False
-
-    def test_grief_rising_returns_fallback(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(repos, loop_id="grief", intensity_score=0.80, tone_state="rising")
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={
-                "session_id": session.session_id,
-                "selected_loop": "grief",
-                "surface": "mirror_moment",
-            },
-        )
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert data["rule_id"] == "fallback"
-        assert data["practice"]["id"] == "breath_4_6"
-
-    def test_no_active_loops_returns_404(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(
-            repos,
-            loop_id="pressure",
-            intensity_score=0.3,
-            tone_state="rising",
-            recently_changed=False,
-        )
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={"session_id": session.session_id},
-        )
-        assert response.status_code == 404
-
-    def test_unsupported_loop_returns_422_via_pydantic(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(repos)
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={
-                "session_id": session.session_id,
-                "selected_loop": "clarity",
-            },
-        )
-        assert response.status_code == 422
-
-    def test_no_breathwork_filters_breath(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-        asyncio.run(repos["prefs"].set_flags("test-user-123", no_breathwork=True))
-
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={"session_id": session.session_id},
-        )
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert data["practice"]["type"] != "breath"
-
-    def test_cooldown_falls_through_to_fallback(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(
-            repos, loop_id="overwhelm", tone_state="rising", intensity_score=0.65
-        )
-        recent_iso = (
-            (datetime.now(timezone.utc) - timedelta(hours=1))
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
-        for pid in ["breath_box_4", "name_and_need", "boundary_prompt"]:
-            asyncio.run(
-                repos["completions"].put(
-                    PracticeCompletion(
-                        user_id="test-user-123",
-                        session_id=session.session_id,
-                        loop_id="overwhelm",
-                        tone_state="rising",
-                        practice_id=pid,
-                        rule_id="overwhelm_v1",
-                        completed_at=recent_iso,
-                    )
-                )
-            )
-
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={"session_id": session.session_id},
-        )
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert data["rule_id"] == "fallback"
-        assert data["practice"]["id"] == "breath_4_6"
-
-    def test_selected_loop_overrides_top_of_snapshot(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure", intensity_score=0.85)
-        _seed_loop(
-            repos, loop_id="overwhelm", intensity_score=0.65, tone_state="rising"
-        )
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={
-                "session_id": session.session_id,
-                "selected_loop": "overwhelm",
-            },
-        )
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert data["pattern"]["loop_id"] == "overwhelm"
-        assert data["rule_id"] == "overwhelm_v1"
-
-    def test_private_mode_flag_in_response(self, client: TestClient, repos):
-        session = _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-        asyncio.run(repos["prefs"].set_flags("test-user-123", private_mode=True))
-
-        response = client.post(
-            "/api/echo/recommend-practice",
-            json={"session_id": session.session_id},
-        )
-        assert response.status_code == 200
-        assert response.json()["data"]["private_mode_active"] is True

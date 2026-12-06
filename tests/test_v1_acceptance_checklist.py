@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -28,25 +27,12 @@ from src.app.api.echo_v1_routes import (
 )
 from src.app.api.me_routes import get_telemetry_emitter as get_telemetry_me
 from src.app.api.me_routes import get_user_personalization_repo as get_prefs_me
-from src.app.api.practice_routes import get_echo_loop_state_repo as get_loops_practice
-from src.app.api.practice_routes import (
-    get_practice_completion_repo as get_completions_practice,
-)
-from src.app.api.practice_routes import (
-    get_reflection_session_repo as get_sessions_practice,
-)
-from src.app.api.practice_routes import get_telemetry_emitter as get_telemetry_practice
-from src.app.api.practice_routes import (
-    get_user_personalization_repo as get_prefs_practice,
-)
 from src.app.api.reflection_routes import (
     get_reflection_session_repo as get_sessions_reflection,
 )
 from src.app.api.telemetry_routes import get_telemetry_emitter as get_telemetry_beacons
 from src.app.core.security import get_current_user
 from src.app.handler import app
-from src.app.models.echo_loop_state import EchoLoopState
-from src.app.models.practice_completion import PracticeCompletion
 from src.app.models.reflection_session import ReflectionSession
 from src.app.repositories.echo_loop_state_repo import EchoLoopStateRepo
 from src.app.repositories.practice_completion_repo import PracticeCompletionRepo
@@ -135,12 +121,6 @@ def client(repos, emitter) -> Iterator[TestClient]:
         get_telemetry_emitter: lambda: emitter,
         # reflection_routes
         get_sessions_reflection: lambda: repos["sessions"],
-        # practice_routes
-        get_sessions_practice: lambda: repos["sessions"],
-        get_loops_practice: lambda: repos["loop_states"],
-        get_completions_practice: lambda: repos["completions"],
-        get_prefs_practice: lambda: repos["prefs"],
-        get_telemetry_practice: lambda: emitter,
         # me_routes
         get_prefs_me: lambda: repos["prefs"],
         get_telemetry_me: lambda: emitter,
@@ -155,50 +135,6 @@ def client(repos, emitter) -> Iterator[TestClient]:
     finally:
         for dep in overrides:
             app.dependency_overrides.pop(dep, None)
-
-
-# ============================================================
-# Test fixtures helpers
-# ============================================================
-
-
-def _put_session(repos, **overrides) -> ReflectionSession:
-    base: Dict[str, Any] = dict(
-        user_id=USER_ID,
-        motif_id="spiral",
-        motif_name="Spiral",
-        room_skin="Spiral Room",
-        motif_payload={"override_allowed": False},
-        quiz_answers={
-            "q1": "hopeful",
-            "q2": "inspiration",
-            "q3": "spiral",
-            "q4": "insight",
-        },
-        scores={"evolution": 5},
-        user_tz="America/New_York",
-        expires_at="2099-01-01T00:00:00Z",
-        created_at="2026-05-03T10:00:00Z",
-    )
-    base.update(overrides)
-    s = ReflectionSession(**base)
-    asyncio.run(repos["sessions"].put(s))
-    return s
-
-
-def _put_loop(repos, **overrides) -> EchoLoopState:
-    base: Dict[str, Any] = dict(
-        user_id=USER_ID,
-        loop_id="pressure",
-        tone_state="rising",
-        intensity_score=0.74,
-        intensity_label="High",
-        last_seen="2026-05-03T20:10:00Z",
-    )
-    base.update(overrides)
-    state = EchoLoopState(**base)
-    asyncio.run(repos["loop_states"].upsert(state))
-    return state
 
 
 # ============================================================
@@ -335,28 +271,11 @@ def test_acc_03_room_shell_ambience_fe_only():
 
 
 # ============================================================
-# §17 #7 — Echo Signature CTA + Mirror Moment use the shared engine
+# §17 #7 — superseded by rr-1.1 practice routes
 # ============================================================
-
-
-def test_acc_07_shared_engine(client, repos):
-    """Both surfaces hit the same /echo/recommend-practice route; we assert
-    the route accepts both surface enums and returns a structurally identical
-    response."""
-    session = _put_session(repos)
-    _put_loop(repos, intensity_score=0.74)
-
-    sig = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id, "surface": "echo_signature"},
-    )
-    moment = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id, "surface": "mirror_moment"},
-    )
-    assert sig.status_code == 200
-    assert moment.status_code == 200
-    assert set(sig.json()["data"].keys()) == set(moment.json()["data"].keys())
+# V1 session/loop-state recommendation and completion were replaced by the
+# rr-1.1 snapshot-based routes (handoff V1.1 §11–§13). Covered by
+# tests/test_practice_routes.py and tests/test_practice_v11_selector.py.
 
 
 # ============================================================
@@ -390,97 +309,11 @@ def test_acc_10_mirror_moment_labels_fe_only():
 
 
 # ============================================================
-# §17 #11 — Practice completion refreshes snapshot + personalizer
+# §17 #11, #12, #13a — superseded by rr-1.1 practice routes
 # ============================================================
-
-
-def test_acc_11_completion_side_effects(client, repos):
-    session = _put_session(repos)
-    _put_loop(repos, loop_id="pressure", intensity_score=0.74)
-
-    response = client.post(
-        "/api/practice/complete",
-        json={
-            "session_id": session.session_id,
-            "loop_id": "pressure",
-            "tone_state": "rising",
-            "practice_id": "breath_4_6",
-            "rule_id": "pressure_loop_v1",
-            "helpful": True,
-        },
-    )
-    assert response.status_code == 200
-    body = response.json()["data"]
-
-    # Handoff V1.1 §5: completion + helpful vote never change pattern scores.
-    pressure = next(l for l in body["snapshot"]["loops"] if l["loop_id"] == "pressure")
-    assert pressure["intensity_score"] == pytest.approx(0.74, abs=1e-3)
-    assert pressure["tone_state"] == "rising"
-
-    # Personalization row updated.
-    prefs = asyncio.run(repos["prefs"].get_or_default(USER_ID))
-    assert prefs.recent_use["breath_4_6"].count_30d == 1
-    assert len(prefs.practice_helpfulness["breath_4_6"]) == 1
-
-
-# ============================================================
-# §17 #12 — Cooldowns enforced server-side
-# ============================================================
-
-
-def test_acc_12_cooldown_server_side(client, repos):
-    session = _put_session(repos)
-    _put_loop(repos, intensity_score=0.74)
-
-    # Manually plant a recent completion of breath_4_6.
-    recent_iso = (
-        (datetime.now(timezone.utc) - timedelta(hours=1))
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-    asyncio.run(
-        repos["completions"].put(
-            PracticeCompletion(
-                user_id=USER_ID,
-                session_id=session.session_id,
-                loop_id="pressure",
-                tone_state="rising",
-                practice_id="breath_4_6",
-                rule_id="pressure_loop_v1",
-                completed_at=recent_iso,
-            )
-        )
-    )
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id},
-    )
-    assert response.status_code == 200
-    # breath_4_6 should be filtered; another candidate from pressure_loop_v1
-    # is returned.
-    practice = response.json()["data"]["practice"]
-    assert practice["id"] != "breath_4_6"
-    assert practice["id"] in {"reappraisal_alt_intent", "one_percent_first_sentence"}
-
-
-# ============================================================
-# §17 #13a — no_breathwork enforced service-side
-# ============================================================
-
-
-def test_acc_13a_no_breathwork(client, repos):
-    session = _put_session(repos)
-    _put_loop(repos, intensity_score=0.74)
-
-    client.put("/api/me/preferences/flags", json={"no_breathwork": True})
-
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id},
-    )
-    assert response.status_code == 200
-    practice = response.json()["data"]["practice"]
-    assert practice["type"] != "breath"
+# V1 session/loop-state recommendation and completion were replaced by the
+# rr-1.1 snapshot-based routes (handoff V1.1 §11–§13). Covered by
+# tests/test_practice_routes.py and tests/test_practice_v11_selector.py.
 
 
 # ============================================================
@@ -510,29 +343,16 @@ def test_acc_13b_reduced_motion_in_response(client):
 
 
 def test_acc_15_telemetry_no_pii(client, repos, emitter):
-    session = _put_session(repos)
-    _put_loop(repos, loop_id="pressure", intensity_score=0.74)
-
-    # Trigger several events. (echo_signature_view from the rr-1.1 snapshot
-    # route is asserted PII-free in tests/test_echo_snapshot_routes.py.)
-    client.post(
-        "/api/practice/complete",
-        json={
-            "session_id": session.session_id,
-            "loop_id": "pressure",
-            "tone_state": "rising",
-            "practice_id": "breath_4_6",
-            "rule_id": "pressure_loop_v1",
-            "helpful": True,
-        },
-    )
+    # Trigger several events. (echo_signature_view and the practice events
+    # are asserted PII-free in test_echo_snapshot_routes.py and
+    # test_practice_routes.py.)
     client.post(
         "/api/telemetry/practice-expand",
         json={"loop_id": "pressure", "practice_id": "breath_4_6"},
     )
     client.post("/api/me/private-mode/reveal", json={"surface": "echo_signature"})
 
-    assert len(emitter.events) >= 4
+    assert len(emitter.events) >= 2
     # Every emitted field value is a primitive (no dicts/lists, no arbitrary text).
     for ev in emitter.events:
         for key, value in ev.items():
