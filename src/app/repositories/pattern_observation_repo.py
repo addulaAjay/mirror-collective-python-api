@@ -10,6 +10,10 @@ Storage rules enforced here:
   * an extraction error is recorded as a source marker, never as observations
   * erasing a user (account deletion) removes every row and leaves a marker so
     a result queued before the deletion can't write after it
+  * a queued source has a ``pending`` marker until it is processed; the
+    marker never overwrites a processed one, and a Retry flips an ``error`` /
+    timed-out ``pending`` marker back to ``pending`` with a conditional write
+    so concurrent Retries enqueue at most once (``requeue``)
 
 Concurrency with deletion (write-then-recheck, no transactions):
   * deleters (``delete_source``, ``erase_user``) write their tombstone/marker
@@ -26,16 +30,17 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 
 from ..core.exceptions import InternalServerError
 from ..core.resource_names import resource_name
 from ..models.pattern_observation import (
     ERASED_SK,
+    REQUEUE_SK,
     SOURCE_SUFFIX,
     TOMBSTONE_SUFFIX,
     ObservationRecord,
@@ -60,6 +65,11 @@ class EvidenceWindow:
 
     observations: Tuple[ObservationRecord, ...]
     sources: Tuple[SourceRecord, ...]
+
+
+def _condition_failed(exc: ClientError) -> bool:
+    code = exc.response.get("Error", {}).get("Code")
+    return code == "ConditionalCheckFailedException"
 
 
 def _version_of(sk: str) -> Optional[int]:
@@ -113,6 +123,21 @@ class PatternObservationRepo(_RepoBase):
                 for item in items:
                     await table.put_item(Item=to_ddb(item))
         except ClientError as exc:
+            logger.error("DDB put error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to write pattern observations") from exc
+
+    async def _put_if(self, item: Dict[str, Any], condition: Any) -> bool:
+        """Conditional put; False when the condition does not hold."""
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                await table.put_item(Item=to_ddb(item), ConditionExpression=condition)
+                return True
+        except ClientError as exc:
+            if _condition_failed(exc):
+                return False
             logger.error("DDB put error on %s: %s", self.table_name, exc)
             raise InternalServerError("Failed to write pattern observations") from exc
 
@@ -313,6 +338,84 @@ class PatternObservationRepo(_RepoBase):
             user_id, [r["sk"] for r in rows if r["sk"] != tombstone]
         )
         return len(observations)
+
+    # ── analysis status markers (pending / Retry) ─────────────────────────
+
+    async def mark_pending(self, record: SourceRecord) -> bool:
+        """Record that a source was queued. Never overwrites an existing
+        marker, so a duplicate enqueue can't turn a processed source back into
+        pending. Returns False when a marker already existed."""
+        if record.status != "pending":
+            raise ValueError("mark_pending takes a pending marker")
+        return await self._put_if(record.to_item(), Attr("sk").not_exists())
+
+    async def clear_pending(
+        self, user_id: str, observed_at: datetime, source_id: str, version: int
+    ) -> None:
+        """Remove a still-pending marker for a source the consumer will not
+        process (capture off, not a user turn, account erased)."""
+        sk = version_prefix(observed_at, source_id, version) + SOURCE_SUFFIX
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                await table.delete_item(
+                    Key={"user_id": user_id, "sk": sk},
+                    ConditionExpression=Attr("status").eq("pending"),
+                )
+        except ClientError as exc:
+            if _condition_failed(exc):
+                return
+            logger.error("DDB delete error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to delete pattern observations") from exc
+
+    async def requeue(
+        self, seen: SourceRecord, now: datetime
+    ) -> Optional[SourceRecord]:
+        """Flip a marker the caller read (``error`` or timed-out ``pending``)
+        back to ``pending`` for a Retry. Conditional on the marker being
+        unchanged since it was read, so of several concurrent Retries exactly
+        one wins; the others get None and must not enqueue."""
+        if seen.status == "complete":
+            raise ValueError("a complete source is never requeued")
+        flipped = seen.model_copy(
+            update={
+                "status": "pending",
+                "processed_at": now,
+                "retry_count": seen.retry_count + 1,
+                "error_code": "",
+            }
+        )
+        unchanged = Attr("status").eq(seen.status) & Attr("processed_at").eq(
+            format_ts(seen.processed_at)
+        )
+        return flipped if await self._put_if(flipped.to_item(), unchanged) else None
+
+    async def restore(self, previous: SourceRecord, flipped: SourceRecord) -> bool:
+        """Undo ``requeue`` when the message could not be sent, keeping the
+        attempt counted. No-op if the marker moved on meanwhile."""
+        reverted = previous.model_copy(update={"retry_count": flipped.retry_count})
+        unchanged = Attr("status").eq("pending") & Attr("processed_at").eq(
+            format_ts(flipped.processed_at)
+        )
+        return await self._put_if(reverted.to_item(), unchanged)
+
+    async def claim_requeue_slot(
+        self, user_id: str, now: datetime, min_interval: timedelta
+    ) -> bool:
+        """Per-user Retry rate limit shared by every API container: True at
+        most once per ``min_interval`` for a user."""
+        item = {
+            "user_id": user_id,
+            "sk": REQUEUE_SK,
+            "kind": "requeue",
+            "requeued_at": format_ts(now),
+        }
+        free = Attr("sk").not_exists() | Attr("requeued_at").lte(
+            format_ts(now - min_interval)
+        )
+        return await self._put_if(item, free)
 
     async def is_user_erased(self, user_id: str) -> bool:
         rows = await self._query(Key("user_id").eq(user_id) & Key("sk").eq(ERASED_SK))

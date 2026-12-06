@@ -12,6 +12,11 @@ it at the top level, exactly as in contracts/rr-1.1/fixtures.
   valid success.
 * The served snapshot is published, immutable and versioned (see
   services/patterns/snapshot_service.py).
+* ``analysis_status`` is ``pending`` while the newest chat turn is queued and
+  ``error`` when its extraction failed or timed out. The app's Retry is a
+  re-read of this route: on ``error`` the newest source is re-enqueued
+  (rate-limited, capped, idempotent; services/patterns/capture/recovery.py)
+  and the response says ``pending``.
 """
 
 from __future__ import annotations
@@ -26,6 +31,9 @@ from ..core.security import get_current_user
 from ..repositories.pattern_observation_repo import PatternObservationRepo
 from ..repositories.pattern_snapshot_repo import PatternSnapshotRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
+from ..services.patterns.capture.enqueue import get_capture_enqueuer
+from ..services.patterns.capture.recovery import AnalysisRecovery
+from ..services.patterns.config import load_scoring_config
 from ..services.patterns.contract import MotifSession
 from ..services.patterns.snapshot_service import PatternSnapshotService
 from ..services.reflection import session_lifecycle
@@ -47,6 +55,17 @@ Clock = Callable[[], datetime]
 def get_pattern_snapshot_service() -> PatternSnapshotService:
     return PatternSnapshotService(
         PatternObservationRepo(), snapshots=PatternSnapshotRepo()
+    )
+
+
+def get_analysis_recovery() -> AnalysisRecovery:
+    # Shares the process-wide enqueuer's switch cache and queue client.
+    enqueuer = get_capture_enqueuer()
+    return AnalysisRecovery(
+        repo=PatternObservationRepo(),
+        gate=enqueuer.gate,
+        send=enqueuer.send,
+        cfg=load_scoring_config(),
     )
 
 
@@ -102,6 +121,7 @@ async def get_snapshot(
     sessions: ReflectionSessionRepo = Depends(get_reflection_session_repo),
     telemetry: TelemetryEmitter = Depends(get_telemetry_emitter),
     clock: Clock = Depends(get_clock),
+    recovery: AnalysisRecovery = Depends(get_analysis_recovery),
 ) -> Dict[str, Any]:
     user_id = current_user.get("id") or current_user.get("sub")
     if not user_id:
@@ -110,6 +130,7 @@ async def get_snapshot(
     now = clock()
     motif = await active_motif_session(user_id, sessions, now)
     snapshot = await service.current(user_id, now=now, motif_session=motif)
+    snapshot = await recovery.apply(user_id, snapshot, now)
 
     telemetry.emit(
         EVENT_ECHO_SIGNATURE_VIEW,

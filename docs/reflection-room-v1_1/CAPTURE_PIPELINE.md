@@ -39,7 +39,8 @@ atomically and invalidating snapshots on store/delete (§4, §13) is B6. See
 | Case | Behaviour |
 | --- | --- |
 | Same message delivered twice | Second delivery finds the accepted source marker and stops (`replayed`); no model call, no new rows |
-| Extraction error | Error marker stored (never a zero observation), record retried by SQS, DLQ after 3 |
+| Extraction error | Error marker stored (never a zero observation), record retried by SQS, DLQ after 3; the app's Retry can also re-enqueue it (see "Analysis status and Retry") |
+| Capture switch unreadable (SSM error) | Record not acknowledged: retryable error, SQS redelivers; DLQ if the outage outlasts the retries |
 | Message gone, or conversation not owned by the user | Evidence for that source removed, tombstone written (`deleted`) |
 | Result arrives after the source was deleted | Tombstone blocks it (repo, B2) |
 | Deletion lands while a result is being written | Deleters write the tombstone / `~erased` marker first, then delete rows; the writer re-checks after its puts and rolls its rows back. Either way no observation survives (reads are strongly consistent) |
@@ -135,18 +136,42 @@ then `all`.
   batches of 25. If the request is cut short, the marker already blocks late
   results; finish the rows out of band (`pattern evidence erasure failed`).
 
+## Analysis status and Retry (§7, §14)
+
+`GET /echo/snapshot` reports `analysis_status` for the user's **newest**
+source (by when it was said):
+
+| Newest source marker | `analysis_status` |
+| --- | --- |
+| none, or `complete` | `complete` |
+| `pending` (written by the enqueue, before the SQS send) | `pending` |
+| `pending` for longer than `analysis_pending_timeout_minutes` (20) | `error` |
+| `error` (extraction failed; SQS is also retrying it) | `error` |
+
+- The enqueue writes the `pending` marker **before** sending, conditionally
+  (never over an existing marker), so a fast consumer's result is never
+  overwritten. A failed marker write does not stop the send.
+- The consumer replaces it with `complete` / `error` (keeping
+  `conversation_id`, `message_ts` and `retry_count`), or removes it when it
+  deliberately does not process the turn (capture off for the user, not a
+  user turn, account erased), so those never time out into `error`.
+- The timeout (`src/app/data/patterns/scoring.rr-1.1.yaml`) must exceed the
+  worst case of extraction (Lambda timeout 120 s) plus queue delay (backlog
+  alarm at 15 min); a test pins this.
+- **Retry** is the app re-reading `GET /echo/snapshot` (no new endpoint, no
+  app change). When the read is `error`, `capture/recovery.py` re-enqueues
+  that newest source and the response says `pending`, which the app polls.
+  Guards: capture must be on for the user (an `unknown` switch never
+  retries); one retry per user per `analysis_retry_min_interval_seconds` (60,
+  a `~requeue` row claimed with a conditional write); at most
+  `analysis_retry_max_per_source` (3) retries per source, each one model
+  call; the marker flip is conditional so concurrent reads enqueue once; a
+  failed send restores `error`. It never fails or stalls the read (1.5 s
+  budget, errors logged as `pattern analysis retry failed`).
+- `analysis_status` is a per-read overlay: it never changes `snapshot_id`.
+
 ## B6 dependencies (not done in B4)
 
-- **Pending / error visibility (§7, §14).** B4 writes `error` source markers
-  but nothing reads them yet, and a queued turn has no record until it is
-  processed. B6 should derive `analysis_status` from the user's latest
-  captured message timestamp vs. the latest source marker (`pending` if no
-  marker yet, `error` if the latest marker is `error`), never a calm
-  `complete`.
-- **Recovering error sources.** Today only a DLQ redrive re-runs a failed
-  extraction. B6 should decide between re-enqueueing `error` sources when the
-  user's next turn is captured, or a re-extract endpoint the app's Retry can
-  call (PLAN.md open item "analysis_error recovery").
 - **Publish / invalidate.** Atomic snapshot publish and invalidation on
   observation store or delete (§4, §13).
 

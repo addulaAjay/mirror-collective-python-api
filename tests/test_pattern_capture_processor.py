@@ -326,3 +326,75 @@ async def test_saved_turn_is_read_strongly_consistent(tables, session, repo):
     await _processor(session, repo, _openai(_payload(OVERWHELM))).process(_msg())
     reads = tables[CONV_TABLE].read_calls + tables[MSG_TABLE].read_calls
     assert reads and all(kw.get("ConsistentRead") is True for _n, kw in reads)
+
+
+# ── pending markers (final review issue 5) ──────────────────────────────
+
+
+async def _mark(repo, msg: CaptureMessage, retry_count: int = 0):
+    from src.app.services.patterns.capture.enqueue import pending_marker
+
+    rec = pending_marker(msg, msg.observed_at + timedelta(seconds=1))
+    await repo.mark_pending(rec.model_copy(update={"retry_count": retry_count}))
+
+
+async def test_processed_marker_replaces_pending_and_keeps_retry_ids(
+    tables, session, repo
+):
+    await _seed(tables)
+    msg = _msg()
+    await _mark(repo, msg, retry_count=2)
+
+    await _processor(session, repo, _openai(_payload(OVERWHELM))).process(msg)
+
+    marker = await repo.get_source("u1", msg.observed_at, "m1", 1)
+    assert marker is not None and marker.status == "complete"
+    assert (marker.conversation_id, marker.message_ts, marker.retry_count) == (
+        "c1",
+        TS,
+        2,
+    )
+
+
+async def test_error_marker_keeps_the_ids_retry_needs(tables, session, repo):
+    await _seed(tables)
+    msg = _msg()
+    await _mark(repo, msg)
+    with pytest.raises(CaptureRetryableError):
+        await _processor(session, repo, _openai(RuntimeError("down"))).process(msg)
+    marker = await repo.get_source("u1", msg.observed_at, "m1", 1)
+    assert marker is not None and marker.status == "error"
+    assert (marker.conversation_id, marker.message_ts) == ("c1", TS)
+
+
+async def test_turn_dropped_by_the_switch_clears_its_pending_marker(
+    tables, session, repo
+):
+    """Otherwise it would time out and show 'analysis failed' for a turn that
+    was deliberately not analysed."""
+    await _seed(tables)
+    msg = _msg()
+    await _mark(repo, msg)
+    gate = CaptureGate(_FixedMode("off"), is_tester=lambda _u: True)
+    await _processor(session, repo, _openai(), gate).process(msg)
+    assert await repo.get_source("u1", msg.observed_at, "m1", 1) is None
+
+
+async def test_assistant_turn_clears_its_pending_marker(tables, session, repo):
+    await _seed(tables, role="assistant")
+    msg = _msg()
+    await _mark(repo, msg)
+    outcome = await _processor(session, repo, _openai()).process(msg)
+    assert outcome.status == "skipped"
+    assert await repo.get_source("u1", msg.observed_at, "m1", 1) is None
+
+
+async def test_unreadable_switch_keeps_the_pending_marker(tables, session, repo):
+    await _seed(tables)
+    msg = _msg()
+    await _mark(repo, msg)
+    gate = CaptureGate(_FixedMode("unknown"), is_tester=lambda _u: True)
+    with pytest.raises(CaptureRetryableError):
+        await _processor(session, repo, _openai(), gate).process(msg)
+    marker = await repo.get_source("u1", msg.observed_at, "m1", 1)
+    assert marker is not None and marker.status == "pending"

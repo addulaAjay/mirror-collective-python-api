@@ -8,6 +8,12 @@ query and the whole 14-day scoring window is one range query:
   source       {at}#{source}#{version:06d}#~source    processing marker
   tombstone    {at}#{source}#~deleted                 source deleted; blocks late writes
   erased       ~erased                                account deleted; blocks late writes
+  requeue      ~requeue                               per-user Retry rate limit
+
+A source marker's ``status`` is ``pending`` from enqueue until the consumer
+replaces it with ``complete`` or ``error`` (``processed_at`` is when the
+current status was set). Markers also keep the ids needed to re-enqueue the
+source (``conversation_id``, ``message_ts``) and how often it was retried.
 
 Only spans are stored, never the user's text (it stays in the messages table).
 """
@@ -22,13 +28,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ..services.patterns.contract import LoopFamily
 
 SourceType = Literal["chat", "reflection"]
-SourceStatus = Literal["complete", "error"]
+SourceStatus = Literal["complete", "error", "pending"]
 
 SOURCE_SUFFIX = "~source"
 TOMBSTONE_SUFFIX = "~deleted"
 # Sorts after every timestamp-prefixed key, so it never lands in a scoring
 # window query's results as anything but a non-observation row.
 ERASED_SK = "~erased"
+REQUEUE_SK = "~requeue"
 _TS_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
@@ -115,6 +122,38 @@ class SourceRecord(_Record):
     extractor_version: str
     processed_at: datetime
     error_code: str = ""
+    # Enough to rebuild the queue message for a Retry (chat sources).
+    conversation_id: str = ""
+    message_ts: str = ""
+    retry_count: int = Field(default=0, ge=0)
+
+    @classmethod
+    def pending(
+        cls,
+        *,
+        user_id: str,
+        source_id: str,
+        source_version: int,
+        source_type: SourceType,
+        observed_at: datetime,
+        marked_at: datetime,
+        conversation_id: str,
+        message_ts: str,
+    ) -> "SourceRecord":
+        """Marker written when a source is queued, before it is processed."""
+        return cls(
+            user_id=user_id,
+            source_id=source_id,
+            source_version=source_version,
+            source_type=source_type,
+            observed_at=observed_at,
+            status="pending",
+            observation_count=0,
+            extractor_version="",
+            processed_at=marked_at,
+            conversation_id=conversation_id,
+            message_ts=message_ts,
+        )
 
     @property
     def sk(self) -> str:

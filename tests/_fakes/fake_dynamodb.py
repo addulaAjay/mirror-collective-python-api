@@ -9,8 +9,8 @@ accepted and recorded in ``read_calls`` so tests can assert it was
 requested). ``put_item`` honours a ``ConditionExpression`` built from
 ``boto3.dynamodb.conditions`` (incl. ``attribute_exists`` /
 ``attribute_not_exists``) and raises the same ``ConditionalCheckFailedException``
-ClientError as boto3. ``batch_writer`` is supported as a thin wrapper over
-``put_item`` / ``delete_item``. Tests that need more should use DynamoDB Local.
+ClientError as boto3; so does ``delete_item``. ``batch_writer`` is supported
+as a thin wrapper over ``put_item`` / ``delete_item``. Tests that need more should use DynamoDB Local.
 
 Usage in a test::
 
@@ -169,8 +169,15 @@ class FakeTable:
             return {}
         return {"Item": copy.deepcopy(item)}
 
-    async def delete_item(self, *, Key: Dict[str, Any], **_: Any) -> Dict[str, Any]:
-        self._items.pop(self._key_tuple(Key), None)
+    async def delete_item(
+        self, *, Key: Dict[str, Any], ConditionExpression: Any = None, **_: Any
+    ) -> Dict[str, Any]:
+        key = self._key_tuple(Key)
+        if ConditionExpression is not None and not _eval_condition(
+            ConditionExpression, self._items.get(key, {})
+        ):
+            raise _conditional_check_failed("DeleteItem")
+        self._items.pop(key, None)
         return {}
 
     async def query(

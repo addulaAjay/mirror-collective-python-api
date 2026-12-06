@@ -322,3 +322,74 @@ async def test_invalid_ids_are_not_sent():
     )
     assert ok is False
     assert send.bodies == []
+
+
+# ── pending marker (final review issue 5) ───────────────────────────────
+
+
+class FakeMarkers:
+    def __init__(self, events: List[str], error: Optional[Exception] = None):
+        self.events = events
+        self.error = error
+        self.records: list = []
+
+    async def mark_pending(self, record) -> bool:
+        if self.error:
+            raise self.error
+        self.events.append("mark")
+        self.records.append(record)
+        return True
+
+
+class OrderedSend(FakeSend):
+    def __init__(self, events: List[str], **kw):
+        super().__init__(**kw)
+        self.events = events
+
+    async def __call__(self, body: str) -> None:
+        await super().__call__(body)
+        self.events.append("send")
+
+
+def _marking_enqueuer(mode="all", markers_error=None, send_error=None):
+    events: List[str] = []
+    markers = FakeMarkers(events, error=markers_error)
+    send = OrderedSend(events, error=send_error)
+    reader, _ = _reader(mode)
+    enq = CaptureEnqueuer(
+        mode_reader=reader, send=send, is_tester=lambda _u: True, markers=markers
+    )
+    return enq, markers, send, events
+
+
+async def test_pending_marker_is_written_before_the_message_is_sent():
+    """Before, so a fast consumer's result can never be overwritten by it."""
+    enq, markers, send, events = _marking_enqueuer()
+    assert await _enqueue(enq) is True
+    assert events == ["mark", "send"]
+    [rec] = markers.records
+    assert (rec.status, rec.source_id, rec.source_version) == ("pending", "m1", 1)
+    assert (rec.conversation_id, rec.message_ts) == ("c1", TS)
+    assert rec.observed_at == CaptureMessage.from_body(send.bodies[0]).observed_at
+
+
+async def test_marker_failure_still_sends_and_never_raises(caplog):
+    enq, _m, send, _e = _marking_enqueuer(markers_error=RuntimeError("ddb"))
+    assert await _enqueue(enq) is True
+    assert len(send.bodies) == 1
+    assert "pattern capture pending marker failed" in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["off", "unknown-ssm"])
+async def test_no_marker_when_capture_is_not_on(mode):
+    events: List[str] = []
+    markers = FakeMarkers(events)
+    if mode == "off":
+        reader, _ = _reader("off")
+    else:
+        reader, _ = _reader(error=RuntimeError("down"))
+    enq = CaptureEnqueuer(
+        mode_reader=reader, send=FakeSend(), is_tester=lambda _u: True, markers=markers
+    )
+    assert await _enqueue(enq) is False
+    assert markers.records == []

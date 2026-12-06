@@ -3,6 +3,14 @@
 Called by the chat route after the user's message is persisted. It never
 raises and is bounded by ``timeout`` so a slow or failing queue cannot fail or
 noticeably delay the chat reply. Logs carry identifiers only.
+
+Before sending, it writes the source's ``pending`` marker so GET
+/echo/snapshot can report ``analysis_status: pending`` until the consumer
+replaces it (handoff §7, §14). The marker goes first so a fast consumer's
+result is never overwritten by it (and ``mark_pending`` never overwrites an
+existing marker anyway). A failed marker write does not stop the send; a
+send that fails after the marker leaves it pending, which times out to
+``error`` and is recovered by the app's Retry (capture/recovery.py).
 """
 
 from __future__ import annotations
@@ -11,11 +19,14 @@ import asyncio
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, Protocol
 
 from ....core.feature_flags import reflection_room_enabled_for
 from ....core.resource_names import resource_name
+from ....models.pattern_observation import SourceRecord
+from ....repositories.pattern_observation_repo import PatternObservationRepo
 from .message import CaptureMessage, InvalidCaptureMessage
 from .mode import CaptureGate, CaptureModeReader
 
@@ -26,6 +37,27 @@ QUEUE_LOCAL_DEFAULT = "mc-pattern-capture-development"
 ENQUEUE_TIMEOUT_SECONDS = 1.5
 
 Send = Callable[[str], Awaitable[None]]
+
+
+class PendingMarkers(Protocol):
+    async def mark_pending(self, record: SourceRecord) -> bool: ...
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def pending_marker(msg: CaptureMessage, marked_at: datetime) -> SourceRecord:
+    return SourceRecord.pending(
+        user_id=msg.user_id,
+        source_id=msg.source_id,
+        source_version=msg.source_version,
+        source_type=msg.source_type,
+        observed_at=msg.observed_at,
+        marked_at=marked_at,
+        conversation_id=msg.conversation_id,
+        message_ts=msg.message_ts,
+    )
 
 
 class SqsSender:
@@ -72,10 +104,22 @@ class CaptureEnqueuer:
         send: Send,
         is_tester: Callable[[str], bool] = reflection_room_enabled_for,
         timeout: float = ENQUEUE_TIMEOUT_SECONDS,
+        markers: Optional[PendingMarkers] = None,
+        now: Callable[[], datetime] = _utc_now,
     ):
         self._gate = CaptureGate(mode_reader, is_tester)
         self._send = send
         self._timeout = timeout
+        self._markers = markers
+        self._now = now
+
+    @property
+    def gate(self) -> CaptureGate:
+        return self._gate
+
+    @property
+    def send(self) -> Send:
+        return self._send
 
     async def enqueue_chat_turn(
         self,
@@ -125,6 +169,7 @@ class CaptureEnqueuer:
         except InvalidCaptureMessage as exc:
             logger.error("pattern capture: unqueueable source=%s (%s)", message_id, exc)
             return False
+        await self._mark_pending(msg)
         await self._send(msg.to_body())
         # elapsed_ms is added to the chat reply's latency; watch it on rollout.
         logger.info(
@@ -135,6 +180,18 @@ class CaptureEnqueuer:
         )
         return True
 
+    async def _mark_pending(self, msg: CaptureMessage) -> None:
+        if self._markers is None:
+            return
+        try:
+            await self._markers.mark_pending(pending_marker(msg, self._now()))
+        except Exception as exc:  # noqa: BLE001 — status is secondary to capture
+            logger.warning(
+                "pattern capture pending marker failed: source=%s error_type=%s",
+                msg.source_id,
+                type(exc).__name__,
+            )
+
 
 def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
@@ -143,4 +200,8 @@ def _elapsed_ms(started: float) -> int:
 @lru_cache(maxsize=1)
 def get_capture_enqueuer() -> CaptureEnqueuer:
     """Process-wide enqueuer, so the mode cache and queue URL persist."""
-    return CaptureEnqueuer(mode_reader=CaptureModeReader(), send=SqsSender())
+    return CaptureEnqueuer(
+        mode_reader=CaptureModeReader(),
+        send=SqsSender(),
+        markers=PatternObservationRepo(),
+    )

@@ -385,3 +385,114 @@ async def test_latest_observation_before_skips_marker_rows(repo, table):
     assert (
         await repo.latest_observation_before("u1", AT + timedelta(days=30), 0.0) is None
     )
+
+
+# ── analysis pending markers and recovery (final review issue 5) ──────────
+
+
+def _pending(source="msg_1", at=AT, user="u1", marked=None):
+    return SourceRecord.pending(
+        user_id=user,
+        source_id=source,
+        source_version=1,
+        source_type="chat",
+        observed_at=at,
+        marked_at=marked or at + timedelta(seconds=1),
+        conversation_id="c1",
+        message_ts="2026-09-28T12:00:00.000000Z",
+    )
+
+
+async def test_pending_marker_is_listed_as_a_pending_source(repo):
+    assert await repo.mark_pending(_pending()) is True
+    window = await repo.load_window("u1", AT - timedelta(days=1))
+    [src] = window.sources
+    assert (src.status, src.conversation_id, src.retry_count) == ("pending", "c1", 0)
+    assert window.observations == ()
+
+
+async def test_pending_marker_never_overwrites_a_processed_marker(repo):
+    await repo.save_source_result(_src(), [_obs()])
+    assert await repo.mark_pending(_pending()) is False
+    marker = await repo.get_source("u1", AT, "msg_1", 1)
+    assert marker is not None and marker.status == "complete"
+
+
+async def test_processed_result_replaces_the_pending_marker(repo):
+    await repo.mark_pending(_pending())
+    assert await repo.save_source_result(_src(), [_obs()]) is True
+    window = await repo.load_window("u1", AT - timedelta(days=1))
+    assert [s.status for s in window.sources] == ["complete"]
+
+
+async def test_clear_pending_removes_only_a_pending_marker(repo):
+    await repo.mark_pending(_pending())
+    await repo.clear_pending("u1", AT, "msg_1", 1)
+    assert await repo.get_source("u1", AT, "msg_1", 1) is None
+
+    await repo.save_source_result(_src(status="error", count=0), [])
+    await repo.clear_pending("u1", AT, "msg_1", 1)
+    marker = await repo.get_source("u1", AT, "msg_1", 1)
+    assert marker is not None and marker.status == "error"
+
+
+async def test_requeue_flips_an_error_marker_once(repo):
+    await repo.save_source_result(_src(status="error", count=0), [])
+    seen = await repo.get_source("u1", AT, "msg_1", 1)
+    assert seen is not None
+    now = AT + timedelta(minutes=5)
+
+    flipped = await repo.requeue(seen, now)
+    assert flipped is not None
+    assert (flipped.status, flipped.retry_count, flipped.processed_at) == (
+        "pending",
+        1,
+        now,
+    )
+    # A second caller holding the same (now outdated) view loses.
+    assert await repo.requeue(seen, now) is None
+    stored = await repo.get_source("u1", AT, "msg_1", 1)
+    assert stored is not None and stored.retry_count == 1
+
+
+async def test_restore_reverts_a_requeue_that_could_not_be_sent(repo):
+    await repo.save_source_result(_src(status="error", count=0), [])
+    seen = await repo.get_source("u1", AT, "msg_1", 1)
+    assert seen is not None
+    flipped = await repo.requeue(seen, AT + timedelta(minutes=5))
+    assert flipped is not None
+
+    assert await repo.restore(seen, flipped) is True
+    stored = await repo.get_source("u1", AT, "msg_1", 1)
+    assert stored is not None
+    assert (stored.status, stored.retry_count) == ("error", 1)  # attempt counted
+
+
+async def test_requeue_slot_is_rate_limited_per_user(repo):
+    t0 = AT + timedelta(hours=1)
+    interval = timedelta(seconds=60)
+    assert await repo.claim_requeue_slot("u1", t0, interval) is True
+    assert (
+        await repo.claim_requeue_slot("u1", t0 + timedelta(seconds=30), interval)
+        is False
+    )
+    assert await repo.claim_requeue_slot("u2", t0, interval) is True
+    assert (
+        await repo.claim_requeue_slot("u1", t0 + timedelta(seconds=61), interval)
+        is True
+    )
+
+
+async def test_requeue_slot_row_is_not_a_source_or_observation(repo):
+    await repo.claim_requeue_slot("u1", AT, timedelta(seconds=60))
+    window = await repo.load_window("u1", AT - timedelta(days=1))
+    assert window.sources == () and window.observations == ()
+
+
+async def test_erase_user_removes_pending_and_requeue_rows(repo, table):
+    await repo.mark_pending(_pending())
+    await repo.claim_requeue_slot("u1", AT, timedelta(seconds=60))
+    await repo.erase_user("u1")
+    from src.app.models.pattern_observation import ERASED_SK
+
+    assert [k for k in table._items if k[0] == "u1"] == [("u1", ERASED_SK)]

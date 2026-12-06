@@ -12,7 +12,10 @@ the returned ``snapshot_id`` is always the current one.
 
 Per-read overlays (not part of the snapshot's identity):
   * ``motif_session`` — the quiz motif; expiry changes the motif only (§16)
-  * ``analysis_status`` — extraction pipeline state for the latest source
+  * ``analysis_status`` — extraction pipeline state for the newest source:
+    ``pending`` while it is queued (marker written at enqueue), ``error`` if
+    extraction failed or it stayed pending past
+    ``analysis_pending_timeout_minutes``, else ``complete``
 """
 
 from __future__ import annotations
@@ -51,13 +54,41 @@ def _to_observation(rec: ObservationRecord) -> Observation:
     )
 
 
-def _analysis_status(sources: Sequence[SourceRecord], now: datetime) -> AnalysisStatus:
-    """Status of the newest processed source. A newer success clears an error."""
+def evidence_lookback(cfg: ScoringConfig) -> timedelta:
+    """Oldest evidence any active family can need: a family last seen
+    ``freshness_days`` ago still scores its baseline back to t − 2W."""
+    return timedelta(days=cfg.freshness_days + 2 * cfg.window_days)
+
+
+def latest_source(
+    sources: Sequence[SourceRecord], now: datetime
+) -> Optional[SourceRecord]:
+    """The user's newest source (by when it was said, then last status)."""
     seen = [s for s in sources if s.observed_at <= now]
     if not seen:
+        return None
+    return max(seen, key=lambda s: (s.observed_at, s.processed_at))
+
+
+def effective_status(
+    source: SourceRecord, now: datetime, pending_timeout: timedelta
+) -> AnalysisStatus:
+    """``pending`` past the timeout is ``error``: the extraction is lost or
+    stuck, and the app should offer Retry instead of polling forever."""
+    if source.status == "pending":
+        return "error" if now - source.processed_at > pending_timeout else "pending"
+    return source.status
+
+
+def _analysis_status(
+    sources: Sequence[SourceRecord], now: datetime, pending_timeout: timedelta
+) -> AnalysisStatus:
+    """Status of the newest source: queued -> pending, failed or timed out ->
+    error. A newer success clears an older error or stuck pending."""
+    latest = latest_source(sources, now)
+    if latest is None:
         return "complete"
-    latest = max(seen, key=lambda s: (s.observed_at, s.processed_at))
-    return "error" if latest.status == "error" else "complete"
+    return effective_status(latest, now, pending_timeout)
 
 
 class PatternSnapshotService:
@@ -75,9 +106,11 @@ class PatternSnapshotService:
 
     @property
     def lookback(self) -> timedelta:
-        """Oldest evidence any active family can need: a family last seen
-        ``freshness_days`` ago still scores its baseline back to t − 2W."""
-        return timedelta(days=self.cfg.freshness_days + 2 * self.cfg.window_days)
+        return evidence_lookback(self.cfg)
+
+    @property
+    def pending_timeout(self) -> timedelta:
+        return timedelta(minutes=self.cfg.analysis_pending_timeout_minutes)
 
     # ── evidence → scores ─────────────────────────────────────────────────
 
@@ -104,7 +137,7 @@ class PatternSnapshotService:
                 scores = [
                     score_family(old.loop_family, [_to_observation(old)], now, self.cfg)
                 ]
-        return scores, _analysis_status(window.sources, now)
+        return scores, _analysis_status(window.sources, now, self.pending_timeout)
 
     def _assemble(
         self,

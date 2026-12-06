@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from scripts.generate_rr_fixtures import CASES, FIXTURES_DIR, NOW
 from src.app.api.echo_snapshot_routes import (
+    get_analysis_recovery,
     get_clock,
     get_pattern_snapshot_service,
     get_reflection_session_repo,
@@ -33,6 +34,10 @@ from src.app.repositories.reflection_session_repo import (
     GSI_USER_CREATED,
     ReflectionSessionRepo,
 )
+from src.app.services.patterns.capture.message import CaptureMessage
+from src.app.services.patterns.capture.mode import CaptureGate, CaptureMode
+from src.app.services.patterns.capture.recovery import AnalysisRecovery
+from src.app.services.patterns.config import load_scoring_config
 from src.app.services.patterns.snapshot_service import PatternSnapshotService
 from tests._contracts.app_parse_snapshot import SnapshotContractError, parse_snapshot
 from tests._fakes.fake_dynamodb import FakeAioSession, FakeTable
@@ -55,6 +60,19 @@ class _SpyEmitter:
 
     def emit(self, event_name: str, *, user_hash: str, **fields) -> None:
         self.events.append({"event": event_name, "user_hash": user_hash, **fields})
+
+
+class _CaptureOn:
+    async def mode(self) -> CaptureMode:
+        return "all"
+
+
+class _Sent:
+    def __init__(self) -> None:
+        self.bodies: list = []
+
+    async def __call__(self, body: str) -> None:
+        self.bodies.append(body)
 
 
 class _Clock:
@@ -82,11 +100,19 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     )
     observations = PatternObservationRepo(session=sess)
     snapshots = PatternSnapshotRepo(session=sess)
+    sent = _Sent()
     return {
         "sessions": ReflectionSessionRepo(session=sess),
         "observations": observations,
         "snapshots": snapshots,
         "service": PatternSnapshotService(observations, snapshots=snapshots),
+        "sent": sent,
+        "recovery": AnalysisRecovery(
+            repo=observations,
+            gate=CaptureGate(_CaptureOn(), is_tester=lambda _u: True),
+            send=sent,
+            cfg=load_scoring_config(),
+        ),
         "emitter": _SpyEmitter(),
         "clock": _Clock(NOW + FIXTURE_CLOCK_OFFSET),
     }
@@ -100,6 +126,7 @@ def client(env: Dict[str, Any]) -> Iterator[TestClient]:
         get_pattern_snapshot_service: lambda: env["service"],
         get_telemetry_emitter: lambda: env["emitter"],
         get_clock: lambda: env["clock"],
+        get_analysis_recovery: lambda: env["recovery"],
     }
     app.dependency_overrides.update(overrides)
     try:
@@ -160,15 +187,29 @@ def _fixture(name: str) -> Dict[str, Any]:
     return json.loads((FIXTURES_DIR / f"{name}.json").read_text())
 
 
-# Pending extraction has no stored marker yet (the capture pipeline, B4,
-# adds it), so that fixture can only be checked for shape below.
-REPLAYABLE = sorted(set(CASES) - {"analysis_pending"})
+def _mark_pending(env: Dict[str, Any], said: datetime, marked: datetime) -> None:
+    """A newer chat turn that was queued but not processed yet."""
+    rec = SourceRecord.pending(
+        user_id=USER,
+        source_id="queued",
+        source_version=1,
+        source_type="chat",
+        observed_at=said,
+        marked_at=marked,
+        conversation_id="c1",
+        message_ts=said.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    )
+    asyncio.run(env["observations"].mark_pending(rec))
 
 
-@pytest.mark.parametrize("name", REPLAYABLE)
+@pytest.mark.parametrize("name", sorted(CASES))
 def test_route_reproduces_fixture(name: str, env, client: TestClient) -> None:
     case = CASES[name]()
     _store(env, case.observations)
+    if case.analysis_status == "pending":
+        # The enqueue's marker for a turn after the last processed one.
+        said = case.now + timedelta(seconds=1)  # after the last observation
+        _mark_pending(env, said=said, marked=said)
     env["clock"].now = case.now + FIXTURE_CLOCK_OFFSET
     if case.motif:
         _seed_motif(env, expires_at="2026-09-29T11:55:00Z")
@@ -288,3 +329,53 @@ def test_requires_authentication() -> None:
     with TestClient(app) as c:
         response = c.get("/api/echo/snapshot")
     assert response.status_code != 200
+
+
+# ── analysis pending / error / Retry (final review issue 5) ─────────────
+
+
+def _fail_newest(env: Dict[str, Any]) -> None:
+    said = NOW + timedelta(seconds=1)
+    rec = SourceRecord(
+        user_id=USER,
+        source_id="broken",
+        source_version=1,
+        source_type="chat",
+        observed_at=said,
+        status="error",
+        observation_count=0,
+        extractor_version="rr-1.1",
+        processed_at=said + timedelta(seconds=5),
+        error_code="model_error",
+        conversation_id="c1",
+        message_ts=said.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    )
+    asyncio.run(env["observations"].save_source_result(rec, []))
+
+
+def test_queued_turn_reads_as_pending(env, client) -> None:
+    _store(env, CASES["first_observation"]().observations)
+    said = NOW + timedelta(seconds=1)
+    _mark_pending(env, said=said, marked=said)
+    body = parse_snapshot(client.get("/api/echo/snapshot").json())
+    assert body["analysis_status"] == "pending"
+    assert [loop["loop_family"] for loop in body["loops"]] == ["overwhelm"]
+
+
+def test_retry_after_error_requeues_and_reports_pending(env, client) -> None:
+    _store(env, CASES["first_observation"]().observations)
+    _fail_newest(env)
+
+    body = client.get("/api/echo/snapshot").json()
+
+    parse_snapshot(body)
+    assert body["analysis_status"] == "pending"
+    assert [loop["loop_family"] for loop in body["loops"]] == ["overwhelm"]
+    [sent] = env["sent"].bodies
+    assert CaptureMessage.from_body(sent).source_id == "broken"
+    assert env["emitter"].events[-1]["analysis_status"] == "pending"
+
+    # Polling right after does not enqueue again.
+    again = client.get("/api/echo/snapshot").json()
+    assert again["analysis_status"] == "pending"
+    assert len(env["sent"].bodies) == 1
