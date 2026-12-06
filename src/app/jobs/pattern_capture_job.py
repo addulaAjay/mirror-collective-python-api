@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from ..repositories.pattern_observation_repo import PatternObservationRepo
 from ..services.openai_service import get_openai_service
 from ..services.patterns.capture.message import CaptureMessage, InvalidCaptureMessage
+from ..services.patterns.capture.mode import CaptureGate, CaptureModeReader
 from ..services.patterns.capture.processor import (
     CaptureProcessor,
     CaptureRetryableError,
@@ -46,6 +47,8 @@ def get_processor() -> CaptureProcessor:
         reader=ChatSourceReader(),
         repo=PatternObservationRepo(),
         extractor=PatternExtractor(get_openai_service()),
+        # Same switch as the enqueuer: turning capture off stops the backlog.
+        gate=CaptureGate(CaptureModeReader()),
     )
 
 
@@ -65,8 +68,10 @@ async def _handle_record(
     try:
         msg = CaptureMessage.from_body(record.get("body", ""))
     except InvalidCaptureMessage as exc:
-        logger.error("pattern capture poison message %s: %s", message_id, exc)
-        return False
+        # A malformed body can never succeed: acknowledge it instead of
+        # cycling it through retries into the DLQ.
+        logger.error("pattern capture poison message dropped %s: %s", message_id, exc)
+        return True
     async with gate:
         try:
             await processor.process(msg)

@@ -18,7 +18,10 @@ POST /api/mirrorgpt/chat
 ```
 
 The snapshot is still built on read from the stored observations
-(`PatternSnapshotService`); persisting/publishing snapshots is B6.
+(`PatternSnapshotService`), so B4's acceptance is "a stored observation,
+visible in `GET /echo/snapshot` on the next read". Persisting, publishing
+atomically and invalidating snapshots on store/delete (§4, §13) is B6. See
+"B6 dependencies" below.
 
 ## What gets captured
 
@@ -39,6 +42,7 @@ The snapshot is still built on read from the stored observations
 | Extraction error | Error marker stored (never a zero observation), record retried by SQS, DLQ after 3 |
 | Message gone, or conversation not owned by the user | Evidence for that source removed, tombstone written (`deleted`) |
 | Result arrives after the source was deleted | Tombstone blocks it (repo, B2) |
+| Deletion lands while a result is being written | Deleters write the tombstone / `~erased` marker first, then delete rows; the writer re-checks after its puts and rolls its rows back. Either way no observation survives (reads are strongly consistent) |
 | Account deleted (`DELETE /api/auth/account`) | `erase_user` removes every row and writes an `~erased` marker; later results are ignored |
 | Conversation deleted (`ConversationService.delete_conversation`) | Evidence for each user turn removed + tombstoned |
 | Edited message | **Chat has no message edit today.** The pipeline is ready: an edit path must bump the stored message's `version` and enqueue the new `source_version`; older events are then skipped and the repo supersedes older versions |
@@ -70,9 +74,20 @@ aws ssm put-parameter --overwrite --type String \
   --name /mirror-collective/production-v2/reflection-room/capture-mode --value off
 ```
 
-Running API containers pick up a change within 5 minutes (cache TTL). Set the
-same value in `serverless.yml` afterwards so the template and the live value
-agree.
+Running API and consumer containers pick up a change within 5 minutes
+(cache TTL). The consumer checks the same switch (and the tester list) before
+every record, so `off` also stops the backlog already in the queue and any
+DLQ redrive: those records are acknowledged as `skipped` with no model call
+and are not processed later. To drop the backlog immediately instead of
+waiting for the cache, also run
+`aws sqs purge-queue --queue-url <pattern-capture queue URL>`.
+
+**Template drift.** CloudFormation only writes the parameter when the
+template value changes. After an emergency `off`, a later deploy with an
+unchanged template keeps the live `off`; but the next deploy that changes the
+stage value overwrites whatever is live. So the follow-up PR to an emergency
+`off` must set `custom.patternCapture.mode.<stage>: 'off'` in `serverless.yml`,
+so the template and the live value agree.
 
 Recommended rollout: `testers` first, confirm in the `patternCapture` logs
 (`pattern capture processed: … status=stored`) and in the observations table,
@@ -89,9 +104,33 @@ then `all`.
     --destination-arn <pattern-capture queue ARN>
   ```
   Redriving is safe: processing is idempotent and deleted sources stay deleted.
+  Malformed (poison) bodies are acknowledged and logged at ERROR as
+  `pattern capture poison message dropped …` rather than retried, so DLQ
+  entries are real processing failures.
 - **Backlog alarm** (oldest message > 15 min): the consumer is failing or
   throttled; check its errors and the `maximumConcurrency` setting.
 - Logs carry ids, versions, counts and reason codes only, never chat text.
+- Enqueue latency (added to the chat reply) is in the API log line
+  `pattern capture enqueued: … elapsed_ms=N`; watch it after turning on
+  `testers`.
+- Account deletion erases pattern rows inline, marker first, then deletes in
+  batches of 25. If the request is cut short, the marker already blocks late
+  results; finish the rows out of band (`pattern evidence erasure failed`).
+
+## B6 dependencies (not done in B4)
+
+- **Pending / error visibility (§7, §14).** B4 writes `error` source markers
+  but nothing reads them yet, and a queued turn has no record until it is
+  processed. B6 should derive `analysis_status` from the user's latest
+  captured message timestamp vs. the latest source marker (`pending` if no
+  marker yet, `error` if the latest marker is `error`), never a calm
+  `complete`.
+- **Recovering error sources.** Today only a DLQ redrive re-runs a failed
+  extraction. B6 should decide between re-enqueueing `error` sources when the
+  user's next turn is captured, or a re-extract endpoint the app's Retry can
+  call (PLAN.md open item "analysis_error recovery").
+- **Publish / invalidate.** Atomic snapshot publish and invalidation on
+  observation store or delete (§4, §13).
 
 ## Cost and load
 

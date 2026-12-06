@@ -4,7 +4,9 @@ The queue carries identifiers only, so the consumer reads the message as it
 is stored now. Ownership is checked against the conversations table (the
 messages table does not record the owner), and a message that is missing, in
 someone else's conversation, or under a different id is reported as absent —
-the processor treats that as a deletion.
+the processor treats that as a deletion. Reads are strongly consistent: the
+consumer can run seconds after the chat write, and an eventually consistent
+miss would be mistaken for a deletion and tombstone the turn for good.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ class ChatSourceReader(_RepoBase):
                 "dynamodb", **self._get_dynamodb_kwargs()
             ) as ddb:
                 table = await ddb.Table(table_name)
-                response = await table.get_item(Key=key)
+                response = await table.get_item(Key=key, ConsistentRead=True)
                 return response.get("Item")
         except ClientError as exc:
             logger.error("DDB get error on %s: %s", table_name, exc)
@@ -94,6 +96,7 @@ class ChatSourceReader(_RepoBase):
                     & Key("timestamp").lt(msg.message_ts),
                     ScanIndexForward=False,
                     Limit=limit * 2,
+                    ConsistentRead=True,
                 )
         except ClientError as exc:
             logger.error("DDB query error on %s: %s", self.messages_table, exc)

@@ -1,6 +1,8 @@
 """Capture consumer core: one queue message -> stored observations.
 
 Order of checks (handoff §4, §13, §14):
+  0. capture off / user not allowed -> skipped (no read, no model call); the
+     kill switch therefore also drains the backlog and DLQ redrives
   1. erased account            -> ignored (no model call)
   2. saved turn missing/foreign -> source deleted: evidence removed, tombstone
   3. not a user turn / stale    -> skipped
@@ -13,11 +15,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Optional
 
 from ....repositories.pattern_observation_repo import PatternObservationRepo
 from ..extractor import ExtractionSource, PatternExtractor
 from .message import CaptureMessage
+from .mode import CaptureGate
 from .source_reader import ChatSourceReader
 
 logger = logging.getLogger(__name__)
@@ -42,10 +45,12 @@ class CaptureProcessor:
         reader: ChatSourceReader,
         repo: PatternObservationRepo,
         extractor: PatternExtractor,
+        gate: Optional[CaptureGate] = None,
     ):
         self._reader = reader
         self._repo = repo
         self._extractor = extractor
+        self._gate = gate
 
     async def process(self, msg: CaptureMessage) -> CaptureOutcome:
         outcome = await self._process(msg)
@@ -59,6 +64,8 @@ class CaptureProcessor:
         return outcome
 
     async def _process(self, msg: CaptureMessage) -> CaptureOutcome:
+        if self._gate is not None and not await self._gate.allows(msg.user_id):
+            return CaptureOutcome("skipped")
         if await self._repo.is_user_erased(msg.user_id):
             return CaptureOutcome("ignored")
 

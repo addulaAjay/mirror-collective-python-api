@@ -18,7 +18,9 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any, Awaitable, Callable, Literal, Optional, Tuple
+from typing import Any, Awaitable, Callable, Literal, Optional, Protocol, Tuple
+
+from ....core.feature_flags import reflection_room_enabled_for
 
 logger = logging.getLogger(__name__)
 
@@ -120,3 +122,31 @@ class CaptureModeReader:
             )
             return "off"
         return _parse(value)
+
+
+class ModeSource(Protocol):
+    async def mode(self) -> CaptureMode: ...
+
+
+class CaptureGate:
+    """Whether capture is on for a user right now.
+
+    Checked by the enqueuer (before a turn is queued) and again by the
+    consumer (before the model is called), so the kill switch also stops the
+    backlog already in the queue or redriven from the DLQ, and a user who has
+    left the tester list is no longer processed.
+    """
+
+    def __init__(
+        self,
+        mode_reader: ModeSource,
+        is_tester: Callable[[str], bool] = reflection_room_enabled_for,
+    ):
+        self._mode_reader = mode_reader
+        self._is_tester = is_tester
+
+    async def allows(self, user_id: str) -> bool:
+        mode = await self._mode_reader.mode()
+        if mode == "all":
+            return True
+        return mode == "testers" and self._is_tester(user_id)

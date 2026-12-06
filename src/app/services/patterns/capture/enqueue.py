@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from functools import lru_cache
 from typing import Any, Awaitable, Callable, Optional
 
 from ....core.feature_flags import reflection_room_enabled_for
 from ....core.resource_names import resource_name
 from .message import CaptureMessage, InvalidCaptureMessage
-from .mode import CaptureModeReader
+from .mode import CaptureGate, CaptureModeReader
 
 logger = logging.getLogger(__name__)
 
@@ -72,16 +73,9 @@ class CaptureEnqueuer:
         is_tester: Callable[[str], bool] = reflection_room_enabled_for,
         timeout: float = ENQUEUE_TIMEOUT_SECONDS,
     ):
-        self._mode_reader = mode_reader
+        self._gate = CaptureGate(mode_reader, is_tester)
         self._send = send
-        self._is_tester = is_tester
         self._timeout = timeout
-
-    async def _allowed(self, user_id: str) -> bool:
-        mode = await self._mode_reader.mode()
-        if mode == "all":
-            return True
-        return mode == "testers" and self._is_tester(user_id)
 
     async def enqueue_chat_turn(
         self,
@@ -92,25 +86,34 @@ class CaptureEnqueuer:
         message_ts: str,
     ) -> bool:
         """True when the message was handed to SQS. Never raises."""
+        started = time.monotonic()
         try:
             return await asyncio.wait_for(
-                self._enqueue(user_id, conversation_id, message_id, message_ts),
+                self._enqueue(
+                    user_id, conversation_id, message_id, message_ts, started
+                ),
                 timeout=self._timeout,
             )
         except Exception as exc:  # noqa: BLE001 — capture must not break chat
             logger.warning(
                 "pattern capture enqueue failed: source=%s conversation=%s "
-                "error_type=%s",
+                "error_type=%s elapsed_ms=%d",
                 message_id,
                 conversation_id,
                 type(exc).__name__,
+                _elapsed_ms(started),
             )
             return False
 
     async def _enqueue(
-        self, user_id: str, conversation_id: str, message_id: str, message_ts: str
+        self,
+        user_id: str,
+        conversation_id: str,
+        message_id: str,
+        message_ts: str,
+        started: float,
     ) -> bool:
-        if not await self._allowed(user_id):
+        if not await self._gate.allows(user_id):
             return False
         try:
             msg = CaptureMessage.for_chat_turn(
@@ -123,10 +126,18 @@ class CaptureEnqueuer:
             logger.error("pattern capture: unqueueable source=%s (%s)", message_id, exc)
             return False
         await self._send(msg.to_body())
+        # elapsed_ms is added to the chat reply's latency; watch it on rollout.
         logger.info(
-            "pattern capture enqueued: source=%s v%d", msg.source_id, msg.source_version
+            "pattern capture enqueued: source=%s v%d elapsed_ms=%d",
+            msg.source_id,
+            msg.source_version,
+            _elapsed_ms(started),
         )
         return True
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
 
 
 @lru_cache(maxsize=1)

@@ -71,12 +71,26 @@ def test_only_failed_records_are_reported(processor):
     }
 
 
-def test_poison_message_is_reported_without_processing(processor):
-    result = job.lambda_handler(
-        {"Records": [{"messageId": "x", "body": "{not json"}]}, None
-    )
-    assert result == {"batchItemFailures": [{"itemIdentifier": "x"}]}
+def test_poison_message_is_acknowledged_without_processing(processor, caplog):
+    """A malformed body can never succeed; don't cycle it into the DLQ."""
+    with caplog.at_level("ERROR"):
+        result = job.lambda_handler(
+            {"Records": [{"messageId": "x", "body": "{not json"}]}, None
+        )
+    assert result == {"batchItemFailures": []}
     assert processor.seen == []
+    assert "poison message dropped x" in caplog.text
+
+
+def test_real_processor_is_gated_by_the_capture_switch(monkeypatch):
+    from src.app.services.patterns.capture.mode import CaptureGate
+
+    job.get_processor.cache_clear()
+    monkeypatch.setattr(job, "get_openai_service", lambda: object())
+    try:
+        assert isinstance(job.get_processor()._gate, CaptureGate)
+    finally:
+        job.get_processor.cache_clear()
 
 
 def test_empty_event_is_a_no_op(processor):

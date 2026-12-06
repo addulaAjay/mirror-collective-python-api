@@ -17,6 +17,7 @@ import pytest
 
 from src.app.repositories.pattern_observation_repo import PatternObservationRepo
 from src.app.services.patterns.capture.message import CaptureMessage
+from src.app.services.patterns.capture.mode import CaptureGate, CaptureMode
 from src.app.services.patterns.capture.processor import (
     CaptureProcessor,
     CaptureRetryableError,
@@ -87,7 +88,7 @@ async def _no_sleep(_s: float) -> None:
     return None
 
 
-def _processor(session, repo, openai) -> CaptureProcessor:
+def _processor(session, repo, openai, gate=None) -> CaptureProcessor:
     extractor = PatternExtractor(
         openai,
         settings=ExtractorSettings(max_attempts=1),
@@ -95,7 +96,10 @@ def _processor(session, repo, openai) -> CaptureProcessor:
         excluded_tags=frozenset(),
     )
     return CaptureProcessor(
-        reader=ChatSourceReader(session=session), repo=repo, extractor=extractor
+        reader=ChatSourceReader(session=session),
+        repo=repo,
+        extractor=extractor,
+        gate=gate,
     )
 
 
@@ -261,3 +265,48 @@ async def test_failure_for_a_source_deleted_mid_flight_is_not_retried(
     outcome = await _processor(session, repo, DeletingOpenAI()).process(msg)
     assert outcome.status == "ignored"
     assert await _active(repo) == []
+
+
+class _FixedMode:
+    def __init__(self, mode: CaptureMode):
+        self._mode = mode
+
+    async def mode(self) -> CaptureMode:
+        return self._mode
+
+
+@pytest.mark.parametrize(
+    "mode,is_tester",
+    [("off", True), ("testers", False)],
+    ids=["kill-switch-off", "user-left-tester-list"],
+)
+async def test_queued_turn_is_dropped_when_capture_is_not_allowed(
+    tables, session, repo, mode, is_tester
+):
+    await _seed(tables)
+    openai = _openai(_payload(OVERWHELM))
+    gate = CaptureGate(_FixedMode(mode), is_tester=lambda _u: is_tester)
+
+    outcome = await _processor(session, repo, openai, gate).process(_msg())
+
+    assert outcome.status == "skipped"
+    openai.send_with_overrides_async.assert_not_awaited()
+    assert await _active(repo) == []
+    assert tables[MSG_TABLE].read_calls == [], "saved text is not even read"
+
+
+@pytest.mark.parametrize("mode,is_tester", [("all", False), ("testers", True)])
+async def test_queued_turn_is_processed_when_capture_is_allowed(
+    tables, session, repo, mode, is_tester
+):
+    await _seed(tables)
+    gate = CaptureGate(_FixedMode(mode), is_tester=lambda _u: is_tester)
+    processor = _processor(session, repo, _openai(_payload(OVERWHELM)), gate)
+    assert (await processor.process(_msg())).status == "stored"
+
+
+async def test_saved_turn_is_read_strongly_consistent(tables, session, repo):
+    await _seed(tables)
+    await _processor(session, repo, _openai(_payload(OVERWHELM))).process(_msg())
+    reads = tables[CONV_TABLE].read_calls + tables[MSG_TABLE].read_calls
+    assert reads and all(kw.get("ConsistentRead") is True for _n, kw in reads)

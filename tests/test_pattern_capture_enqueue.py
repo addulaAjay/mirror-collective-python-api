@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import List, Optional
 
 import pytest
@@ -237,6 +238,15 @@ async def test_enqueues_one_id_only_message_when_mode_is_all():
         "c1",
         "m1",
         TS,
+    )
+
+
+async def test_enqueue_latency_is_logged(caplog):
+    """The send is on the chat request path; its cost must be visible."""
+    with caplog.at_level("INFO"):
+        assert await _enqueue(_enqueuer("all", send=FakeSend())) is True
+    assert re.search(
+        r"pattern capture enqueued: source=m1 v1 elapsed_ms=\d+", caplog.text
     )
 
 

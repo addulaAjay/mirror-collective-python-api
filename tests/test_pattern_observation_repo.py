@@ -192,3 +192,126 @@ async def test_erase_user_is_idempotent(repo):
     await repo.erase_user("u1")
     assert await repo.erase_user("u1") == 0
     assert await repo.is_user_erased("u1") is True
+
+
+# ── deletion racing a write (§13 no resurrection, §14 deletion rules) ─────
+
+
+def _inject_before_first_put(repo, monkeypatch, action):
+    """Run ``action`` once, after save_source_result's checks, before its puts."""
+    original = repo._put_all
+    state = {"fired": False}
+
+    async def put_all(items):
+        if not state["fired"]:
+            state["fired"] = True
+            await action()
+        await original(items)
+
+    monkeypatch.setattr(repo, "_put_all", put_all)
+
+
+def _inject_after_puts(repo, monkeypatch, action, after_n_puts=2):
+    """Run ``action`` once the writer's rows are stored, before its recheck."""
+    original = repo._put_all
+    state = {"puts": 0}
+
+    async def put_all(items):
+        await original(items)
+        state["puts"] += 1
+        if state["puts"] == after_n_puts:
+            await action()
+
+    monkeypatch.setattr(repo, "_put_all", put_all)
+
+
+def _observation_rows(table):
+    return [i for i in table._items.values() if i.get("kind") == "observation"]
+
+
+async def test_delete_source_between_check_and_write_leaves_no_observation(
+    repo, table, monkeypatch
+):
+    async def delete():
+        await repo.delete_source("u1", AT, "msg_1")
+
+    _inject_before_first_put(repo, monkeypatch, delete)
+    written = await repo.save_source_result(_src(), [_obs()])
+
+    assert written is False
+    assert _observation_rows(table) == []
+    assert await repo.list_active_since("u1", AT - timedelta(days=14)) == []
+    assert await repo.get_source("u1", AT, "msg_1", 1) is None
+
+
+async def test_erase_user_between_check_and_write_leaves_no_observation(
+    repo, table, monkeypatch
+):
+    async def erase():
+        await repo.erase_user("u1")
+
+    _inject_before_first_put(repo, monkeypatch, erase)
+    written = await repo.save_source_result(_src(), [_obs()])
+
+    assert written is False
+    assert [i["sk"] for i in table._items.values()] == ["~erased"]
+
+
+async def test_delete_after_writer_stored_rows_still_removes_them(
+    repo, table, monkeypatch
+):
+    """Deleter runs after the writer's puts but before its recheck."""
+
+    async def delete():
+        await repo.delete_source("u1", AT, "msg_1")
+
+    _inject_after_puts(repo, monkeypatch, delete)
+    written = await repo.save_source_result(_src(), [_obs()])
+
+    assert written is False
+    assert _observation_rows(table) == []
+
+
+async def test_delete_source_writes_tombstone_before_reading_rows(repo, table):
+    await repo.save_source_result(_src(), [_obs()])
+    order = []
+    original_put, original_query = repo._put_all, repo._query
+
+    async def put_all(items):
+        order.append("put")
+        await original_put(items)
+
+    async def query(cond):
+        order.append("query")
+        return await original_query(cond)
+
+    repo._put_all, repo._query = put_all, query
+    await repo.delete_source("u1", AT, "msg_1")
+    assert order[:2] == ["put", "query"]
+
+
+async def test_erase_user_writes_marker_before_deleting(repo, table):
+    await repo.save_source_result(_src(), [_obs()])
+    seen = []
+    original_delete = repo._delete_keys
+
+    async def delete_keys(user_id, sks):
+        seen.append(("~erased" in {i["sk"] for i in table._items.values()}, sks))
+        await original_delete(user_id, sks)
+
+    repo._delete_keys = delete_keys
+    await repo.erase_user("u1")
+    assert seen and seen[0][0] is True
+
+
+async def test_erase_user_deletes_many_rows(repo, table):
+    for n in range(60):
+        await repo.save_source_result(_src(source=f"m{n}"), [_obs(source=f"m{n}")])
+    assert await repo.erase_user("u1") == 120
+    assert [i["sk"] for i in table._items.values()] == ["~erased"]
+
+
+async def test_queries_are_strongly_consistent(repo, table):
+    await repo.save_source_result(_src(), [_obs()])
+    queries = [kw for name, kw in table.read_calls if name == "query"]
+    assert queries and all(kw.get("ConsistentRead") is True for kw in queries)

@@ -10,6 +10,16 @@ Storage rules enforced here:
   * an extraction error is recorded as a source marker, never as observations
   * erasing a user (account deletion) removes every row and leaves a marker so
     a result queued before the deletion can't write after it
+
+Concurrency with deletion (write-then-recheck, no transactions):
+  * deleters (``delete_source``, ``erase_user``) write their tombstone/marker
+    FIRST, then query and delete the rows;
+  * ``save_source_result`` writes its rows, then re-reads the tombstone and
+    marker and removes what it wrote if either now exists.
+With strongly consistent reads, any interleaving ends with no observation
+next to a tombstone: either the writer's recheck sees the tombstone, or the
+writer's rows were already stored before the tombstone and so before the
+deleter's query, which then finds and deletes them.
 """
 
 from __future__ import annotations
@@ -77,7 +87,12 @@ class PatternObservationRepo(_RepoBase):
                 "dynamodb", **self._get_dynamodb_kwargs()
             ) as ddb:
                 table = await ddb.Table(self.table_name)
-                kwargs: Dict[str, Any] = {"KeyConditionExpression": condition}
+                # Strongly consistent: the deletion guards below rely on a
+                # query seeing every write that completed before it.
+                kwargs: Dict[str, Any] = {
+                    "KeyConditionExpression": condition,
+                    "ConsistentRead": True,
+                }
                 while True:
                     response = await table.query(**kwargs)
                     items.extend(from_ddb(i) for i in response.get("Items") or [])
@@ -107,8 +122,11 @@ class PatternObservationRepo(_RepoBase):
                 "dynamodb", **self._get_dynamodb_kwargs()
             ) as ddb:
                 table = await ddb.Table(self.table_name)
-                for sk in sort_keys:
-                    await table.delete_item(Key={"user_id": user_id, "sk": sk})
+                # batch_writer sends up to 25 deletes per request, so erasing
+                # a heavy account stays well inside the API timeout.
+                async with table.batch_writer() as batch:
+                    for sk in sort_keys:
+                        await batch.delete_item(Key={"user_id": user_id, "sk": sk})
         except ClientError as exc:
             logger.error("DDB delete error on %s: %s", self.table_name, exc)
             raise InternalServerError("Failed to delete pattern observations") from exc
@@ -180,7 +198,25 @@ class PatternObservationRepo(_RepoBase):
         await self._delete_keys(source.user_id, stale)
         await self._put_all([o.to_item() for o in observations])
         await self._put_all([source.to_item()])
+
+        # A deletion may have landed between the checks above and the puts.
+        if await self._deleted_since_check(source):
+            written = [o.sk for o in observations] + [source.sk]
+            await self._delete_keys(source.user_id, written)
+            logger.info(
+                "pattern source %s deleted during write; result rolled back",
+                source.source_id,
+            )
+            return False
         return True
+
+    async def _deleted_since_check(self, source: SourceRecord) -> bool:
+        tombstone = source_prefix(source.observed_at, source.source_id)
+        rows = await self._query(
+            Key("user_id").eq(source.user_id)
+            & Key("sk").eq(tombstone + TOMBSTONE_SUFFIX)
+        )
+        return bool(rows) or await self.is_user_erased(source.user_id)
 
     async def get_source(
         self, user_id: str, observed_at: datetime, source_id: str, version: int
@@ -251,19 +287,26 @@ class PatternObservationRepo(_RepoBase):
     async def delete_source(
         self, user_id: str, observed_at: datetime, source_id: str
     ) -> int:
-        """Remove a source's derived evidence; returns observations removed."""
-        rows = await self._source_rows(user_id, observed_at, source_id)
-        observations = [r["sk"] for r in rows if r.get("kind") == "observation"]
-        await self._delete_keys(user_id, [r["sk"] for r in rows])
+        """Remove a source's derived evidence; returns observations removed.
+
+        The tombstone is written first so a concurrent ``save_source_result``
+        either sees it on its recheck or has its rows found by the query here.
+        """
+        tombstone = source_prefix(observed_at, source_id) + TOMBSTONE_SUFFIX
         await self._put_all(
             [
                 {
                     "user_id": user_id,
-                    "sk": source_prefix(observed_at, source_id) + TOMBSTONE_SUFFIX,
+                    "sk": tombstone,
                     "kind": "tombstone",
                     "deleted_at": format_ts(datetime.now(timezone.utc)),
                 }
             ]
+        )
+        rows = await self._source_rows(user_id, observed_at, source_id)
+        observations = [r["sk"] for r in rows if r.get("kind") == "observation"]
+        await self._delete_keys(
+            user_id, [r["sk"] for r in rows if r["sk"] != tombstone]
         )
         return len(observations)
 
@@ -276,20 +319,24 @@ class PatternObservationRepo(_RepoBase):
 
         Returns the number of rows removed (the erasure marker itself is not
         counted, so a second call returns 0).
+
+        The marker is written first: from then on no queued result can write,
+        even if the bulk delete below is cut short.
         """
+        if not await self.is_user_erased(user_id):
+            await self._put_all(
+                [
+                    {
+                        "user_id": user_id,
+                        "sk": ERASED_SK,
+                        "kind": "erased",
+                        "erased_at": format_ts(datetime.now(timezone.utc)),
+                    }
+                ]
+            )
         rows = await self._query(Key("user_id").eq(user_id))
         doomed = [r["sk"] for r in rows if r["sk"] != ERASED_SK]
         await self._delete_keys(user_id, doomed)
-        await self._put_all(
-            [
-                {
-                    "user_id": user_id,
-                    "sk": ERASED_SK,
-                    "kind": "erased",
-                    "erased_at": format_ts(datetime.now(timezone.utc)),
-                }
-            ]
-        )
         return len(doomed)
 
     async def delete_for_user(self, user_id: str) -> int:
