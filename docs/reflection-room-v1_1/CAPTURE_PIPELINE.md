@@ -44,14 +44,14 @@ atomically and invalidating snapshots on store/delete (§4, §13) is B6. See
 | Message gone, or conversation not owned by the user | Evidence for that source removed, tombstone written (`deleted`) |
 | Result arrives after the source was deleted | Tombstone blocks it (repo, B2) |
 | Deletion lands while a result is being written | Deleters write the tombstone / `~erased` marker first, then delete rows; the writer re-checks after its puts and rolls its rows back. Either way no observation survives (reads are strongly consistent) |
-| Account deleted (`DELETE /api/auth/account`) | `erase_user` removes every row and writes an `~erased` marker; later results are ignored |
+| Account deleted (`DELETE /api/auth/account`) | The `~erased` marker is written on the request path, so later results are ignored and the Reflection Room routes refuse the account; the account-erasure job then removes every row of every Reflection Room table ([ACCOUNT_ERASURE.md](ACCOUNT_ERASURE.md)) |
 | Conversation deleted (`ConversationService.delete_conversation`) | Evidence for each user turn removed + tombstoned |
 | Edited message | **Chat has no message edit today.** The pipeline is ready: an edit path must bump the stored message's `version` and enqueue the new `source_version`; older events are then skipped and the repo supersedes older versions |
 | Single-message delete | **Not available today.** A future route should call `erase_conversation_evidence(user_id, [message])` |
 
 There is no conversation-delete HTTP route today either; the service method is
 covered so a future route gets erasure for free. Erasure never fails the
-user-facing deletion; a failure is logged at ERROR as
+user-facing deletion; a conversation-scope failure is logged at ERROR as
 `pattern evidence erasure failed: user_id=…` for out-of-band cleanup.
 
 ## Turning it on
@@ -132,9 +132,8 @@ then `all`.
 - Enqueue latency (added to the chat reply) is in the API log line
   `pattern capture enqueued: … elapsed_ms=N`; watch it after turning on
   `testers`.
-- Account deletion erases pattern rows inline, marker first, then deletes in
-  batches of 25. If the request is cut short, the marker already blocks late
-  results; finish the rows out of band (`pattern evidence erasure failed`).
+- Account deletion writes the `~erased` marker inline and queues the bulk
+  delete on the account-erasure queue; see [ACCOUNT_ERASURE.md](ACCOUNT_ERASURE.md).
 
 ## Analysis status and Retry (§7, §14)
 

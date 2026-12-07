@@ -44,10 +44,15 @@ from ..services.telemetry.reflection_events import (
     get_default_emitter,
     hash_user_id,
 )
+from .erasure_gate import reject_erased_account
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Reflection Room rr-1.1"])
+# A deleted account's token still verifies for up to an hour; refuse it
+# before any handler reads or writes its data (handoff §14).
+router = APIRouter(
+    tags=["Reflection Room rr-1.1"], dependencies=[Depends(reject_erased_account)]
+)
 
 Clock = Callable[[], datetime]
 

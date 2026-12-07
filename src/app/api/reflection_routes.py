@@ -42,10 +42,15 @@ from ..services.reflection.motif_mapper import (
 from ..services.reflection.quiz_rules_loader import load_quiz_rules
 from ..services.reflection.quiz_scorer import score_quiz
 from ..services.reflection.room_skin_resolver import resolve_override
+from .erasure_gate import reject_erased_account
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Reflection Room"])
+# A deleted account's token still verifies for up to an hour; refuse it
+# before any handler reads or writes its data (handoff §14).
+router = APIRouter(
+    tags=["Reflection Room"], dependencies=[Depends(reject_erased_account)]
+)
 
 
 # ============================================================

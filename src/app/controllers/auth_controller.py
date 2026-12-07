@@ -23,10 +23,10 @@ from ..api.models import (
     UserRegistrationRequest,
 )
 from ..core.log_sanitize import mask_email
+from ..services.account_erasure import get_account_erasure_requester
 from ..services.cognito_service import get_cognito_service
 from ..services.dynamodb_service import get_dynamodb_service
 from ..services.echo_service import get_echo_service
-from ..services.patterns.capture.erasure import erase_user_evidence
 from ..services.user_linking_service import UserLinkingService
 from ..services.user_service import UserService
 
@@ -402,9 +402,11 @@ class AuthController:
                 "removing out of band."
             )
 
-        # Reflection Room evidence derived from the user's chat (handoff §14).
-        # Best-effort like the profile: access is already gone, and a failure
-        # is logged with the id for out-of-band cleanup.
-        await erase_user_evidence(user_id)
+        # Every Reflection Room record (handoff §14). Marks the account erased
+        # (its data is unreadable from here on) and queues the bulk delete,
+        # which can outlast the API Gateway timeout. Never raises: access is
+        # already gone, and a failure is retried by SQS or alarmed with the id
+        # (services/account_erasure.py).
+        await get_account_erasure_requester().request(user_id)
 
         return GeneralApiResponse(success=True, message="Account deleted successfully")

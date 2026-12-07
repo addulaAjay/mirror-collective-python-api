@@ -29,9 +29,9 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-from boto3.dynamodb.conditions import Attr, Key
+from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
 from ..core.exceptions import InternalServerError
@@ -222,26 +222,11 @@ class PatternSnapshotRepo(_RepoBase):
             raise InternalServerError("Failed to publish pattern snapshot") from exc
 
     async def delete_for_user(self, user_id: str) -> int:
-        """Account deletion / reset: remove every snapshot row for the user."""
+        """Account deletion: remove the pointer and every history row."""
         try:
-            async with self.session.resource(
-                "dynamodb", **self._get_dynamodb_kwargs()
-            ) as ddb:
-                table = await ddb.Table(self.table_name)
-                keys: List[str] = []
-                kwargs: Dict[str, Any] = {
-                    "KeyConditionExpression": Key("user_id").eq(user_id)
-                }
-                while True:
-                    response = await table.query(**kwargs)
-                    keys.extend(i["sk"] for i in response.get("Items") or [])
-                    last = response.get("LastEvaluatedKey")
-                    if not last:
-                        break
-                    kwargs["ExclusiveStartKey"] = last
-                for sk in keys:
-                    await table.delete_item(Key={"user_id": user_id, "sk": sk})
-                return len(keys)
+            return await self._delete_user_rows(
+                self.table_name, user_id, ("user_id", "sk")
+            )
         except ClientError as exc:
             logger.error("DDB delete error on %s: %s", self.table_name, exc)
             raise InternalServerError("Failed to delete pattern snapshots") from exc

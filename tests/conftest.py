@@ -383,3 +383,36 @@ def pytest_sessionfinish(session, exitstatus):
     """Stop global patches after all tests"""
     for patcher in GLOBAL_PATCHES:
         patcher.stop()
+
+
+class _NoopErasureRequester:
+    """Stands in for the real one, which writes to DynamoDB and SQS."""
+
+    def __init__(self) -> None:
+        self.requested: list = []
+
+    async def request(self, user_id: str) -> bool:
+        self.requested.append(user_id)
+        return True
+
+
+@pytest.fixture(autouse=True)
+def no_real_account_erasure():
+    """Account deletion and the Reflection Room erasure gate never reach AWS
+    in tests. Tests of those pieces patch them again explicitly.
+
+    Uses its own MonkeyPatch, not the ``monkeypatch`` fixture: requesting that
+    here would change when other fixtures' patches are undone."""
+    from src.app.api import erasure_gate
+    from src.app.controllers import auth_controller
+
+    patcher = pytest.MonkeyPatch()
+    stub = _NoopErasureRequester()
+    patcher.setattr(auth_controller, "get_account_erasure_requester", lambda: stub)
+
+    async def _never_erased(user_id: str) -> bool:
+        return False
+
+    patcher.setattr(erasure_gate, "is_account_erased", _never_erased)
+    yield stub
+    patcher.undo()

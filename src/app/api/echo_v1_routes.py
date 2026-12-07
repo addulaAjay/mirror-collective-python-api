@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, confloat, conint
 
 from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
@@ -29,10 +29,15 @@ from ..repositories.practice_completion_repo import PracticeCompletionRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
 from ..repositories.user_personalization_repo import UserPersonalizationRepo
 from ..services.telemetry.reflection_events import TelemetryEmitter, get_default_emitter
+from .erasure_gate import reject_erased_account
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Echo Snapshot V1"])
+# A deleted account's token still verifies for up to an hour; refuse it
+# before any handler reads or writes its data (handoff §14).
+router = APIRouter(
+    tags=["Echo Snapshot V1"], dependencies=[Depends(reject_erased_account)]
+)
 
 
 # ============================================================

@@ -106,3 +106,13 @@ class PracticeCompletionRepo(_RepoBase):
             raise InternalServerError(
                 f"Failed to update practice completion: {exc}"
             ) from exc
+
+    async def delete_for_user(self, user_id: str) -> int:
+        """Account deletion (handoff §14): remove every row of the user."""
+        try:
+            return await self._delete_user_rows(
+                self.table_name, user_id, ("user_id", "completion_id")
+            )
+        except ClientError as exc:
+            logger.error("DDB delete error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to delete practice completions") from exc

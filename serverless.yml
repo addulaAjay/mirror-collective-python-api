@@ -229,14 +229,21 @@ provider:
                 - 'index/*'
         # batch_writer is BatchWriteItem (25 deletes per request). Granted
         # only on the tables whose code batch-writes: PatternObservationRepo's
-        # delete_source / erase_user (conversation and account deletion), and
-        # DynamoDBService.delete_conversation's message delete.
-        # tests/test_repository_iam_grants.py keeps this list exact.
+        # delete_source / erase_user, every Reflection Room repo's
+        # delete_for_user (account erasure, _RepoBase._delete_user_rows), and
+        # DynamoDBService.delete_conversation's message deletes.
+        # tests/test_repository_iam_grants.py keeps the repository tables exact.
         - Effect: Allow
           Action:
             - dynamodb:BatchWriteItem
           Resource:
             - Fn::GetAtt: [ PatternObservationsTable, Arn ]
+            - Fn::GetAtt: [ PatternSnapshotsTable, Arn ]
+            - Fn::GetAtt: [ PracticeRecordsTable, Arn ]
+            - Fn::GetAtt: [ PracticeCompletionsTable, Arn ]
+            - Fn::GetAtt: [ UserPersonalizationTable, Arn ]
+            - Fn::GetAtt: [ EchoLoopStateTable, Arn ]
+            - Fn::GetAtt: [ ReflectionSessionsTable, Arn ]
             - Fn::GetAtt: [ MessagesTable, Arn ]
         # Reflection Room V1.1 capture pipeline (handoff §2 stage 1). The api
         # function sends a saved chat turn's ids to the queue; the consumer's
@@ -247,6 +254,9 @@ provider:
             - sqs:GetQueueUrl
           Resource:
             - Fn::GetAtt: [ PatternCaptureQueue, Arn ]
+            # Account deletion queues the Reflection Room bulk erase
+            # (services/account_erasure.py).
+            - Fn::GetAtt: [ AccountErasureQueue, Arn ]
         # Capture on/off switch, read at runtime (cached 5 min) because the
         # Lambda environment is full. See custom.patternCapture below.
         - Effect: Allow
@@ -557,6 +567,26 @@ functions:
           functionResponseType: ReportBatchItemFailures
           # At most 2 consumers at once: bounds OpenAI rate/cost and DDB
           # write bursts. Chat replies never wait on this.
+          maximumConcurrency: 2
+
+  # Account deletion -> Reflection Room bulk erase (handoff §14). One SQS
+  # record per deleted account (user id only). DELETE /api/auth/account marks
+  # the account erased (reads refused at once) and queues this, because the
+  # bulk delete can outlast API Gateway's 29 s. Every step is idempotent, so
+  # failed records are retried, then parked in the alarmed DLQ.
+  # See docs/reflection-room-v1_1/ACCOUNT_ERASURE.md.
+  accountErasure:
+    handler: src/app/jobs/account_erasure_job.lambda_handler
+    description: Erase a deleted account's Reflection Room data
+    timeout: 300
+    memorySize: 256
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt: [ AccountErasureQueue, Arn ]
+          batchSize: 1
+          functionResponseType: ReportBatchItemFailures
+          # Deletions are rare; bounds DynamoDB write bursts.
           maximumConcurrency: 2
 
 resources:
@@ -1816,6 +1846,102 @@ resources:
             MetricValue: "1"
             DefaultValue: 0
 
+    # ---- Account erasure (Reflection Room §14) ------------------------
+    # Bodies carry a user id only; SSE anyway.
+    AccountErasureDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:custom.names.SQS_ACCOUNT_ERASURE_DLQ}
+        MessageRetentionPeriod: 1209600  # 14 days to inspect and redrive
+        SqsManagedSseEnabled: true
+
+    AccountErasureQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:custom.names.SQS_ACCOUNT_ERASURE_QUEUE}
+        # Wait out any API request (30 s timeout) that passed the erasure
+        # gate just before the marker was written, so it cannot write a row
+        # back after the job deleted it.
+        DelaySeconds: 60
+        # >= 6x the accountErasure function timeout (300s).
+        VisibilityTimeout: 1800
+        MessageRetentionPeriod: 1209600
+        SqsManagedSseEnabled: true
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt: [ AccountErasureDLQ, Arn ]
+          maxReceiveCount: 5
+
+    # A deleted account whose Reflection Room rows were not all removed.
+    AccountErasureDLQAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-account-erasure-dlq
+        AlarmDescription: >-
+          An account erasure job failed 5 times. The account's Reflection
+          Room data is unreadable but still stored. Fix the cause, then
+          redrive - see docs/reflection-room-v1_1/ACCOUNT_ERASURE.md.
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions:
+          - Name: QueueName
+            Value: ${self:custom.names.SQS_ACCOUNT_ERASURE_DLQ}
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
+    # "reflection room erasure failed" (services/account_erasure.py) from
+    # the request path (marker write, queue + inline fallback) and from the
+    # job (each failed attempt) feeds one metric.
+    AccountErasureFailureMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        FilterPattern: '"reflection room erasure failed"'
+        MetricTransformations:
+          - MetricName: ReflectionRoomErasureFailures
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
+
+    AccountErasureJobFailureMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      # Serverless creates the function's log group in this stack.
+      DependsOn: AccountErasureLogGroup
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-accountErasure
+        FilterPattern: '"reflection room erasure failed"'
+        MetricTransformations:
+          - MetricName: ReflectionRoomErasureFailures
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
+
+    AccountErasureFailureAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${self:provider.stage}-account-erasure-failures
+        AlarmDescription: >-
+          Erasing a deleted account's Reflection Room data failed (the log
+          line carries the user id). The job retries; if the request path
+          failed, re-send the job - see
+          docs/reflection-room-v1_1/ACCOUNT_ERASURE.md.
+        Namespace: MirrorCollective
+        MetricName: ReflectionRoomErasureFailures
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - Ref: OpsAlertTopic
+
     # Ops notifications. Subscriptions are added out of band (email/Slack)
     # so an address does not have to live in the repo.
     OpsAlertTopic:
@@ -1864,6 +1990,9 @@ custom:
     # Reflection Room V1.1 capture queue (+ its DLQ, not read by code)
     SQS_PATTERN_CAPTURE_QUEUE: ${self:service}-pattern-capture-${self:provider.stage}
     SQS_PATTERN_CAPTURE_DLQ: ${self:service}-pattern-capture-dlq-${self:provider.stage}
+    # Account erasure queue (+ its DLQ, not read by code), Reflection Room §14
+    SQS_ACCOUNT_ERASURE_QUEUE: ${self:service}-account-erasure-${self:provider.stage}
+    SQS_ACCOUNT_ERASURE_DLQ: ${self:service}-account-erasure-dlq-${self:provider.stage}
   # Reflection Room V1.1 chat capture switch, per stage: 'off' | 'testers' |
   # 'all'. Deployed into the SSM parameter PatternCaptureModeParameter (not
   # the Lambda environment, which is at its 4 KB limit). A stage not listed
