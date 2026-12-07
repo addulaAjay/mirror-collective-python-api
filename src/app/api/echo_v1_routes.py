@@ -3,7 +3,10 @@
 Routes:
   POST /echo/recommend-practice      — V1, reads mc_echo_loop_state; replaced by
                                        the rr-1.1 snapshot-based recommender (B7)
-  POST /dev/echo/loop-state          — dev-only QA seeder for the V1 recommender
+
+The dev-only loop-state seeder (POST /dev/echo/loop-state) was removed: its
+gate read ENVIRONMENT, which the deployed stack never sets, and rr-1.1 loop
+data comes only from the user's own chat.
 
 GET /echo/snapshot moved to ``echo_snapshot_routes.py`` (rr-1.1 contract).
 
@@ -14,20 +17,16 @@ Filename ``echo_v1_routes.py`` avoids colliding with the existing
 from __future__ import annotations
 
 import logging
-import os
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, confloat, conint
 
 from ..core.security import get_current_user
-from ..models.echo_loop_state import EchoLoopState
 from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
 from ..repositories.practice_completion_repo import PracticeCompletionRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
 from ..repositories.user_personalization_repo import UserPersonalizationRepo
-from ..services.echo.snapshot_service import V1_SUPPORTED_LOOPS
 from ..services.practice.recommender import recommend
 from ..services.telemetry.reflection_events import TelemetryEmitter, get_default_emitter
 
@@ -50,7 +49,6 @@ LoopId = Literal[
     "transition",
 ]
 ToneState = Literal["rising", "steady", "softening"]
-IntensityLabel = Literal["High", "Medium", "Low"]
 
 
 # ============================================================
@@ -91,29 +89,6 @@ class RecommendPracticeResponse(BaseModel):
 
 
 # ============================================================
-# Dev-only seeding payload
-# ============================================================
-
-
-class DevLoopStateRow(BaseModel):
-    """Single row in the dev seeder payload — mirrors EchoLoopState fields."""
-
-    loop_id: LoopId
-    tone_state: ToneState
-    intensity_score: confloat(ge=0.0, le=1.0)
-    intensity_label: Optional[IntensityLabel] = None
-    last_seen: Optional[str] = None
-    recently_changed: bool = True
-    narrative_stage: Optional[str] = None
-
-
-class DevSeedRequest(BaseModel):
-    """Replaces the user's full loop-state set with the supplied rows."""
-
-    loops: List[DevLoopStateRow]
-
-
-# ============================================================
 # Dependency injection
 # ============================================================
 
@@ -136,94 +111,6 @@ def get_user_personalization_repo() -> UserPersonalizationRepo:
 
 def get_telemetry_emitter() -> TelemetryEmitter:
     return get_default_emitter()
-
-
-# ============================================================
-# Helpers
-# ============================================================
-
-
-def _is_production() -> bool:
-    """Spec §8.3 dev-endpoint gate. Anything other than 'production' enables it."""
-    return os.getenv("ENVIRONMENT", "development").lower() == "production"
-
-
-def _label_from_score(score: float) -> str:
-    if score >= 0.66:
-        return "High"
-    if score >= 0.33:
-        return "Medium"
-    return "Low"
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-# ============================================================
-# POST /dev/echo/loop-state — dev-only QA seeding (spec §8.3)
-# ============================================================
-
-
-@router.post(
-    "/dev/echo/loop-state",
-    response_model=Dict[str, Any],
-    summary="(Dev only) Seed loop state for QA",
-    description=(
-        "Replaces the user's full loop_state set. Returns 404 in production "
-        "(``ENVIRONMENT=production``). Use case: FE / QA needs to test all "
-        "(loop × tone) combinations without rigging quiz inputs."
-    ),
-)
-async def dev_seed_loop_state(
-    request: DevSeedRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user),
-    loop_states: EchoLoopStateRepo = Depends(get_echo_loop_state_repo),
-):
-    """Replace the user's full loop_state set. Disabled in production.
-
-    Use case: FE / QA needs to test all (loop × tone) combinations without
-    rigging the quiz inputs. The endpoint wipes existing rows and writes the
-    supplied ones; loop_id values must be in the V1 supported set.
-    """
-    if _is_production():
-        raise HTTPException(status_code=404, detail="not found")
-
-    user_id = current_user.get("id") or current_user.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="missing user id in claims")
-
-    now_iso = _now_iso()
-    states: List[EchoLoopState] = []
-    for row in request.loops:
-        if row.loop_id not in V1_SUPPORTED_LOOPS:
-            raise HTTPException(
-                status_code=400, detail=f"loop_id '{row.loop_id}' not supported"
-            )
-        states.append(
-            EchoLoopState(
-                user_id=user_id,
-                loop_id=row.loop_id,
-                tone_state=row.tone_state,
-                intensity_score=float(row.intensity_score),
-                intensity_label=row.intensity_label
-                or _label_from_score(float(row.intensity_score)),
-                last_seen=row.last_seen or now_iso,
-                recently_changed=row.recently_changed,
-                narrative_stage=row.narrative_stage,
-                updated_at=now_iso,
-            )
-        )
-
-    await loop_states.delete_for_user(user_id)
-    if states:
-        await loop_states.upsert_many(states)
-
-    return {
-        "success": True,
-        "data": {"seeded": len(states), "user_id": user_id},
-        "message": "Loop state seeded for development",
-    }
 
 
 # ============================================================

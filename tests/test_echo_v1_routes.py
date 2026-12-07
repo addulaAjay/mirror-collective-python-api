@@ -1,4 +1,6 @@
-"""Integration tests for the legacy V1 recommend-practice + dev loop-state seeder.
+"""Integration tests for the legacy V1 recommend-practice route.
+
+The dev loop-state seeder (POST /dev/echo/loop-state) was removed.
 
 GET /echo/snapshot (rr-1.1) is covered by tests/test_echo_snapshot_routes.py.
 """
@@ -154,78 +156,20 @@ def _seed_loop(repos, **overrides) -> EchoLoopState:
 
 
 # ============================================================
-# POST /dev/echo/loop-state
+# POST /dev/echo/loop-state — removed (V1.1 loop data comes only from chat)
 # ============================================================
 
 
-class TestDevSeedEndpoint:
-    def test_seeds_loop_state_for_user(self, client: TestClient, repos):
-        _seed_session(repos)
-        payload = {
-            "loops": [
-                {
-                    "loop_id": "pressure",
-                    "tone_state": "rising",
-                    "intensity_score": 0.7,
-                },
-                {
-                    "loop_id": "grief",
-                    "tone_state": "softening",
-                    "intensity_score": 0.5,
-                },
-            ]
-        }
-        response = client.post("/api/dev/echo/loop-state", json=payload)
-        assert response.status_code == 200
-        assert response.json()["data"]["seeded"] == 2
+class TestDevSeedEndpointRemoved:
+    """The seeder's gate read ENVIRONMENT, which serverless.yml never sets,
+    so it was live in production. Loop data now comes only from the user's
+    own chat, so the route is gone in every environment."""
 
-        loops = asyncio.run(repos["loop_states"].query_by_user("test-user-123"))
-        assert {l.loop_id for l in loops} == {"pressure", "grief"}
-
-    def test_seed_replaces_existing_rows(self, client: TestClient, repos):
-        _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure")
-        _seed_loop(repos, loop_id="agency")
-
-        # Seed only "overwhelm" — pressure + agency should be wiped.
-        response = client.post(
-            "/api/dev/echo/loop-state",
-            json={
-                "loops": [
-                    {
-                        "loop_id": "overwhelm",
-                        "tone_state": "rising",
-                        "intensity_score": 0.8,
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 200
-        loops = asyncio.run(repos["loop_states"].query_by_user("test-user-123"))
-        assert [l.loop_id for l in loops] == ["overwhelm"]
-
-    def test_unsupported_loop_id_returns_400(self, client: TestClient, repos):
-        _seed_session(repos)
-        response = client.post(
-            "/api/dev/echo/loop-state",
-            json={
-                "loops": [
-                    # 'clarity' isn't a V1 loop. Pydantic Literal in the model
-                    # rejects it before our handler — yields 422.
-                    {
-                        "loop_id": "clarity",
-                        "tone_state": "rising",
-                        "intensity_score": 0.7,
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 422
-
-    def test_returns_404_in_production(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("environment", ["development", "test", "production"])
+    def test_route_is_not_served(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, environment: str
     ):
-        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("ENVIRONMENT", environment)
         response = client.post(
             "/api/dev/echo/loop-state",
             json={
@@ -239,6 +183,10 @@ class TestDevSeedEndpoint:
             },
         )
         assert response.status_code == 404
+
+    def test_no_dev_route_is_registered(self):
+        paths = {getattr(r, "path", "") for r in app.routes}
+        assert not [p for p in paths if p.startswith("/api/dev/")]
 
 
 # ============================================================
