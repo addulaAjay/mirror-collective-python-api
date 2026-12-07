@@ -184,9 +184,10 @@ source (by when it was said):
 
 ## B6 dependencies (not done in B4)
 
-- **Publish / invalidate.** Atomic snapshot publish (B6). Evidence deletion
-  (conversation delete, account erasure) invalidates the published `current`
-  pointer through `PatternSnapshotRepo.invalidate` (see `erasure.py`), so
+- **Publish / invalidate.** Atomic snapshot publish (B6). Conversation
+  deletion invalidates the published `current` pointer through
+  `PatternSnapshotRepo.invalidate` (see `erasure.py`); account deletion
+  removes the snapshot rows outright (`ACCOUNT_ERASURE.md`). Either way
   pointer-only readers such as the chat preflight stop seeing deleted
   patterns at once; the next `GET /echo/snapshot` republishes.
 
