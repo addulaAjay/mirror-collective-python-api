@@ -8,20 +8,20 @@ One-off operator tool (issue 4); not deployed (serverless packages src/ only).
     python -m scripts.drop_v1_loop_rows --stage production-v2 \\
         --execute --confirm production-v2
 
-Why every row of the echo-loop-state table: its rows were written only by
-the V1 quiz seeder (reflection_routes._seed_loops_for_session) or by the dev
-seed endpoint (POST /dev/echo/loop-state), and the V1 practice-completion
-updater only mutated existing rows. The dev seeder is NOT reliably off in the
-deployed Lambda (its gate reads ENVIRONMENT, which serverless.yml does not
-set), so it can still add rows. Either way no row is user-authored text, which
-conflicts with the locked decision that loop patterns come only from the
-user's own words, so dropping them all is correct. rr-1.1 evidence lives in
-other tables and is untouched.
+Why every row of the echo-loop-state table: its rows were written only by the
+V1 quiz seeder (reflection_routes._seed_loops_for_session) or by the dev seed
+endpoint (POST /dev/echo/loop-state), and the V1 practice-completion updater
+only mutated existing rows. The dev seeder was never reliably off in the
+deployed Lambda (its gate read ENVIRONMENT, which serverless.yml does not
+set), so until #190 (which removes it) is deployed it can still add rows.
+Either way no row is user-authored text, which conflicts with the locked
+decision that loop patterns come only from the user's own words, so dropping
+them all is correct. rr-1.1 evidence lives in other tables and is untouched.
 
-Run only after the backend change that removes quiz seeding (#190) is
-deployed; before that, the next quiz would seed new rows. The table itself is
-kept (CloudFormation owns it, with PITR, so deleted rows stay recoverable
-for the PITR window).
+Run only after the backend change that removes quiz seeding and the dev seeder
+(#190) is deployed; before that, the next quiz or seeder call would write new
+rows. The table itself is kept (CloudFormation owns it, with PITR, so deleted
+rows stay recoverable for the PITR window).
 
 Exit codes: 0 ok, 1 rows remain after --execute, 2 refused.
 """
