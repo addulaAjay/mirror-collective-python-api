@@ -12,6 +12,14 @@ a claim of calm (handoff §14).
 The pointer is only rebuilt when GET /echo/snapshot or the pipeline reads it,
 so a family whose last evidence passed ``freshness_days`` since the last
 publish is dropped here, exactly as the builder would omit it (handoff §5).
+
+Deleted evidence: this reader never rebuilds, so it depends on evidence
+deletion hiding the pointer. That lands in #191 (feat/rr-capture-pipeline):
+conversation deletion calls ``PatternSnapshotRepo.invalidate``, after which
+``get_current`` returns None until GET /echo/snapshot republishes, and this
+function returns [] (a missing pointer is already the "no snapshot" case).
+Until #191 merges, a conversation delete can leave chat reading patterns from
+the last published snapshot.
 """
 
 from __future__ import annotations
