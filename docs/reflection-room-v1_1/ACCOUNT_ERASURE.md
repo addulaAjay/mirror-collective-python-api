@@ -26,8 +26,16 @@ loops, mirror moments, life anchors, conversations and messages.
 
 ## Flow
 
-1. **Request path** (fast, bounded): after Cognito and the profile are
-   deleted, the controller calls `AccountErasureRequester.request(user_id)`:
+1. **Request path** (fast, bounded): BEFORE the Cognito user and the
+   profile are deleted, the controller calls
+   `AccountErasureRequester.request(user_id)`. Requested afterwards, a Lambda
+   that died between the Cognito delete and the request left no marker and
+   no job, and the client's retry failed on the missing Cognito user. Now a
+   retry requests the erasure again (idempotent) and treats Cognito's
+   `UserNotFoundException` as "already deleted". Trade-off: if Cognito then
+   fails for another reason, the account survives with its Reflection Room
+   data erased and gated (401); the user's retry of the deletion finishes it.
+   The request:
    - writes the `~erased` marker in the observations table. From then on
      every Reflection Room router refuses the account with 401
      (`reject_erased_account`) and no queued capture result can write.
@@ -63,3 +71,11 @@ loops, mirror moments, life anchors, conversations and messages.
 - **`stage=mark` only**: the job still ran (it writes the marker again
   first); until then the account's data stayed readable with a live token.
   No action unless the job also failed.
+- **Accounts deleted before the cascade was deployed** (or whose erasure
+  was lost): `scripts/find_unerased_rr_accounts.py` lists owner ids in the
+  7 tables whose Cognito user no longer exists, with counts per table. It is
+  read-only by default; review its `--output` file, then re-run with
+  `--ids-file <file> --execute --confirm <stage>` to send erasure jobs to the
+  queue above (it never deletes itself, re-checks each id on a fresh scan,
+  and refuses an empty pool or more than `--max-orphan-ratio` orphaned
+  owners, which would mean the wrong `--user-pool-id`). Operator only.

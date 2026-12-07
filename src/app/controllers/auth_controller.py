@@ -22,6 +22,7 @@ from ..api.models import (
     UserBasic,
     UserRegistrationRequest,
 )
+from ..core.exceptions import UserNotFoundError
 from ..core.log_sanitize import mask_email
 from ..services.account_erasure import get_account_erasure_requester
 from ..services.cognito_service import get_cognito_service
@@ -379,11 +380,30 @@ class AuthController:
                 message="Unable to identify account for deletion. Please try again.",
             )
 
-        # Cognito first: removing the login is what the user is actually
-        # asking for. If this fails nothing has been destroyed, so the error
-        # propagates and the account is left intact.
-        await self.cognito_service.admin_delete_user(user_email)
-        logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
+        # Every Reflection Room record (handoff §14), requested BEFORE the
+        # login is deleted. Writes the ~erased marker (the data is unreadable
+        # from here on) and queues the bulk delete, which can outlast the API
+        # Gateway timeout. Requested afterwards, a Lambda that died between
+        # the two left no marker and no job, and the client's retry failed on
+        # the missing Cognito user, so the erasure was lost. Every step is
+        # idempotent, so a retry simply requests it again. Never raises: a
+        # failure is retried by SQS or alarmed with the id
+        # (services/account_erasure.py), and must not keep the login alive.
+        await get_account_erasure_requester().request(user_id)
+
+        # Then Cognito: removing the login is what the user is actually
+        # asking for. If this fails the error propagates and the login and
+        # profile are left intact for the retry. UserNotFound means an earlier
+        # attempt already deleted the login and died before finishing, so
+        # carry on with the rest instead of failing the retry forever.
+        try:
+            await self.cognito_service.admin_delete_user(user_email)
+            logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
+        except UserNotFoundError:
+            logger.warning(
+                f"Cognito user {mask_email(user_email)} already deleted "
+                f"(retry of user_id={user_id}); finishing the deletion"
+            )
 
         # The profile second. By this point access is already gone, so a
         # failure here must NOT be reported as a failed deletion — the user
@@ -401,12 +421,5 @@ class AuthController:
                 f"({e}). The account is inaccessible as intended; the row needs "
                 "removing out of band."
             )
-
-        # Every Reflection Room record (handoff §14). Marks the account erased
-        # (its data is unreadable from here on) and queues the bulk delete,
-        # which can outlast the API Gateway timeout. Never raises: access is
-        # already gone, and a failure is retried by SQS or alarmed with the id
-        # (services/account_erasure.py).
-        await get_account_erasure_requester().request(user_id)
 
         return GeneralApiResponse(success=True, message="Account deleted successfully")

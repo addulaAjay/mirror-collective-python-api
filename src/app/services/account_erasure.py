@@ -52,8 +52,9 @@ MAX_USER_ID_LENGTH = 128
 
 MARK_TIMEOUT_SECONDS = 3.0
 SEND_TIMEOUT_SECONDS = 3.0
-# Inline fallback when the queue is unreachable. DELETE /api/auth/account has
-# already spent time on Cognito and the profile; API Gateway cuts at 29 s.
+# Inline fallback when the queue is unreachable. DELETE /api/auth/account
+# still has Cognito and the profile to delete after this; API Gateway cuts at
+# 29 s.
 INLINE_TIMEOUT_SECONDS = 12.0
 
 Step = Callable[[str], Awaitable[int]]
