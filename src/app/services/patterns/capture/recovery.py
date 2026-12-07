@@ -20,6 +20,11 @@ Bounded and safe:
   * a send failure puts the marker back to ``error`` (attempt counted);
   * never raises and is time-bounded: the snapshot read must not fail or
     stall because of it. Logs carry source ids and error types only.
+
+It runs on every GET /echo/snapshot that sees ``error`` (the app's Retry, its
+pending poll, or just opening the room), not only on a Retry tap; the guards
+above are the bound. ``RETRY_ENQUEUED_EVENT`` / ``RETRY_EXHAUSTED_EVENT`` lines
+feed CloudWatch metrics (serverless.yml) so the real retry rate is visible.
 """
 
 from __future__ import annotations
@@ -41,6 +46,9 @@ from .mode import CaptureGate
 logger = logging.getLogger(__name__)
 
 RECOVERY_TIMEOUT_SECONDS = 1.5
+# Log tokens matched by the metric filters in serverless.yml. Keep in sync.
+RETRY_ENQUEUED_EVENT = "analysis_retry_enqueued"
+RETRY_EXHAUSTED_EVENT = "analysis_retry_exhausted"
 
 
 class AnalysisRecovery:
@@ -103,7 +111,8 @@ class AnalysisRecovery:
             await self._repo.restore(source, flipped)
             raise
         logger.info(
-            "pattern analysis retry enqueued: source=%s v%d retry=%d",
+            "%s: pattern analysis retry enqueued: source=%s v%d retry=%d",
+            RETRY_ENQUEUED_EVENT,
             msg.source_id,
             msg.source_version,
             flipped.retry_count,
@@ -116,7 +125,8 @@ class AnalysisRecovery:
             return False
         if source.retry_count >= self._cfg.analysis_retry_max_per_source:
             logger.info(
-                "pattern analysis retry cap reached: source=%s retries=%d",
+                "%s: pattern analysis retry cap reached: source=%s retries=%d",
+                RETRY_EXHAUSTED_EVENT,
                 source.source_id,
                 source.retry_count,
             )

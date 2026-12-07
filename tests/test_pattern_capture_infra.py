@@ -119,3 +119,21 @@ def test_api_may_send_to_the_queue_and_read_the_mode(template):
     ssm_resources = by_action["ssm:GetParameter"]
     assert len(ssm_resources) == 1
     assert "reflection-room/capture-mode" in str(ssm_resources[0])
+
+
+def test_pending_timeout_outlasts_sqs_redelivery(template, resources):
+    # A source is reported 'error' (and Retry re-enqueues it) once it has been
+    # pending this long. SQS may still hold and redeliver the original record
+    # for VisibilityTimeout x maxReceiveCount after its first receive, plus any
+    # backlog before that (alarmed at the backlog threshold). A shorter timeout
+    # lets Retry enqueue a duplicate of work SQS still owns.
+    from src.app.services.patterns.config import load_scoring_config
+
+    queue = resources["PatternCaptureQueue"]["Properties"]
+    redelivery_s = (
+        queue["VisibilityTimeout"] * queue["RedrivePolicy"]["maxReceiveCount"]
+    )
+    backlog_s = resources["PatternCaptureBacklogAlarm"]["Properties"]["Threshold"]
+    timeout_min = load_scoring_config().analysis_pending_timeout_minutes
+    assert timeout_min > redelivery_s / 60
+    assert timeout_min * 60 >= redelivery_s + backlog_s

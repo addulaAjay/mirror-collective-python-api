@@ -45,9 +45,13 @@ min_confidence: 0.70
 
 # Analysis status (handoff §7, §14) — operational, changes no score.
 # A queued source still "pending" after this long is reported as "error" so the
-# app offers Retry. Must exceed the worst case of extraction (patternCapture
-# Lambda timeout, 120 s) plus queue delay (backlog alarm threshold, 15 min).
-analysis_pending_timeout_minutes: 20
+# app offers Retry (re-enqueue). It must outlast every delivery SQS may still
+# make of the original record, or Retry duplicates work the queue still owns:
+# PatternCaptureQueue VisibilityTimeout x maxReceiveCount (720 s x 3 = 36 min)
+# plus the queue delay before the first receive (backlog alarm, 15 min) = 51
+# min. 60 leaves margin. Pinned against serverless.yml by
+# tests/test_pattern_capture_infra.py.
+analysis_pending_timeout_minutes: 60
 # Retry (GET /echo/snapshot while the newest source is in error) re-enqueues
 # that source at most once per user per interval, and at most N times per source.
 analysis_retry_min_interval_seconds: 60

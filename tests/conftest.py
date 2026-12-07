@@ -112,6 +112,11 @@ pattern_erasure_patcher = patch(
         erase_user=AsyncMock(return_value=0), delete_source=AsyncMock(return_value=0)
     ),
 )
+# Evidence deletion also invalidates the published snapshot pointer.
+pattern_snapshot_invalidation_patcher = patch(
+    "src.app.services.patterns.capture.erasure.PatternSnapshotRepo",
+    return_value=Mock(invalidate=AsyncMock(return_value=None)),
+)
 
 # Start the patchers
 boto3_patcher.start()
@@ -123,6 +128,7 @@ mock_conversation_service_class = conversation_service_patcher.start()
 mock_openai_orchestrator_class = openai_orchestrator_patcher.start()
 mock_dynamodb_orchestrator_class = dynamodb_orchestrator_patcher.start()
 pattern_erasure_patcher.start()
+pattern_snapshot_invalidation_patcher.start()
 
 
 # Mock authentication to return test user
@@ -283,6 +289,7 @@ GLOBAL_PATCHES = [
     openai_orchestrator_patcher,
     dynamodb_orchestrator_patcher,
     pattern_erasure_patcher,
+    pattern_snapshot_invalidation_patcher,
 ]
 
 

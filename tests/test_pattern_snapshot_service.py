@@ -362,3 +362,31 @@ async def test_snapshot_never_contains_source_text_or_ids(repo, snapshots):
         "u1", now=NOW
     )
     assert "msg-secret-1" not in snap.model_dump_json()
+
+
+async def test_invalidated_pointer_is_republished_on_the_next_read(repo, snapshots):
+    # Evidence deletion invalidates the pointer even when the rebuilt content
+    # happens to match; the next read must make it readable again.
+    await _say(repo, days_ago=0, family="grief", level=3)
+    svc = PatternSnapshotService(repo, snapshots=snapshots)
+    first = await svc.current("u1", now=NOW)
+    await snapshots.invalidate("u1")
+    assert await snapshots.get_current("u1") is None
+
+    second = await svc.current("u1", now=NOW)
+
+    stored = await snapshots.get_current("u1")
+    assert stored is not None and stored.snapshot.snapshot_id == second.snapshot_id
+    assert second.loops == first.loops
+    assert stored.version == 3  # 1 published, 2 invalidated, 3 republished
+    assert stored.previous_snapshot_id == first.snapshot_id
+
+
+async def test_invalidation_before_any_publish_still_publishes(repo, snapshots):
+    await _say(repo, days_ago=0, family="grief", level=3)
+    await snapshots.invalidate("u1")
+    svc = PatternSnapshotService(repo, snapshots=snapshots)
+    snap = await svc.current("u1", now=NOW)
+    stored = await snapshots.get_current("u1")
+    assert stored is not None and stored.snapshot.snapshot_id == snap.snapshot_id
+    assert stored.previous_snapshot_id is None

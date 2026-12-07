@@ -236,3 +236,67 @@ async def test_recovery_never_fails_the_read(repo, monkeypatch, caplog):
     assert out == snap
     assert "analysis retry failed" in caplog.text
     assert "u1" not in caplog.text.split("analysis retry failed", 1)[1].split("\n")[0]
+
+
+# ── telemetry (M4): recovery runs on every GET that sees 'error' ──────────
+
+
+async def test_enqueued_retry_emits_its_metric_event(repo, caplog):
+    from src.app.services.patterns.capture.recovery import RETRY_ENQUEUED_EVENT
+
+    caplog.set_level("INFO")
+    await _failed(repo)
+    await _recovery(repo).apply("u1", await _snapshot(repo), NOW)
+    [line] = [
+        r.getMessage() for r in caplog.records if RETRY_ENQUEUED_EVENT in r.getMessage()
+    ]
+    assert "source=m1" in line and "retry=1" in line
+    assert "u1" not in line  # ids only, never the user (handoff §14)
+
+
+async def test_exhausted_retries_emit_their_metric_event(repo, caplog):
+    from src.app.services.patterns.capture.recovery import RETRY_EXHAUSTED_EVENT
+
+    caplog.set_level("INFO")
+    await _failed(repo, retries=CFG.analysis_retry_max_per_source)
+    await _recovery(repo).apply("u1", await _snapshot(repo), NOW)
+    [line] = [
+        r.getMessage()
+        for r in caplog.records
+        if RETRY_EXHAUSTED_EVENT in r.getMessage()
+    ]
+    assert "source=m1" in line
+
+
+def test_retry_events_feed_alarmable_metrics():
+    from pathlib import Path
+
+    import yaml
+
+    from src.app.services.patterns.capture.recovery import (
+        RETRY_ENQUEUED_EVENT,
+        RETRY_EXHAUSTED_EVENT,
+    )
+    from tests.test_serverless_data_protection import _CfnLoader
+
+    template = yaml.load(
+        (Path(__file__).resolve().parent.parent / "serverless.yml").read_text(),
+        Loader=_CfnLoader,
+    )
+    filters = {
+        r["Properties"]["FilterPattern"]: r["Properties"]
+        for r in template["resources"]["Resources"].values()
+        if r.get("Type") == "AWS::Logs::MetricFilter"
+    }
+    for event, metric in (
+        (RETRY_ENQUEUED_EVENT, "PatternAnalysisRetryEnqueued"),
+        (RETRY_EXHAUSTED_EVENT, "PatternAnalysisRetryExhausted"),
+    ):
+        props = filters[f'"{event}"']
+        assert (
+            props["LogGroupName"]
+            == "/aws/lambda/${self:service}-${self:provider.stage}-api"
+        )
+        (transform,) = props["MetricTransformations"]
+        assert transform["MetricName"] == metric
+        assert transform["MetricNamespace"] == "MirrorCollective"

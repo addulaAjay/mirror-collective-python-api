@@ -145,7 +145,7 @@ source (by when it was said):
 | --- | --- |
 | none, or `complete` | `complete` |
 | `pending` (written by the enqueue, before the SQS send) | `pending` |
-| `pending` for longer than `analysis_pending_timeout_minutes` (20) | `error` |
+| `pending` for longer than `analysis_pending_timeout_minutes` (60) | `error` |
 | `error` (extraction failed; SQS is also retrying it) | `error` |
 
 - The enqueue writes the `pending` marker **before** sending, conditionally
@@ -155,9 +155,14 @@ source (by when it was said):
   `conversation_id`, `message_ts` and `retry_count`), or removes it when it
   deliberately does not process the turn (capture off for the user, not a
   user turn, account erased), so those never time out into `error`.
-- The timeout (`src/app/data/patterns/scoring.rr-1.1.yaml`) must exceed the
-  worst case of extraction (Lambda timeout 120 s) plus queue delay (backlog
-  alarm at 15 min); a test pins this.
+- The timeout (`src/app/data/patterns/scoring.rr-1.1.yaml`, 60 min) must
+  outlast every delivery SQS may still make of the original record:
+  `VisibilityTimeout` x `maxReceiveCount` (720 s x 3 = 36 min) plus the
+  queue delay before the first receive (backlog alarm at 15 min). A shorter
+  timeout lets Retry re-enqueue a record SQS still holds, so the extraction
+  runs twice. `tests/test_pattern_capture_infra.py` reads both
+  `serverless.yml` and the YAML and fails if this stops holding; change them
+  together.
 - **Retry** is the app re-reading `GET /echo/snapshot` (no new endpoint, no
   app change). When the read is `error`, `capture/recovery.py` re-enqueues
   that newest source and the response says `pending`, which the app polls.
@@ -168,12 +173,23 @@ source (by when it was said):
   call; the marker flip is conditional so concurrent reads enqueue once; a
   failed send restores `error`. It never fails or stalls the read (1.5 s
   budget, errors logged as `pattern analysis retry failed`).
+- **Recovery triggers on GET, not on a button.** Any `GET /echo/snapshot`
+  that sees `error` runs it: the app's Retry, its pending poll, or simply
+  opening the Reflection Room. The guards above are what bound it, not the
+  UI. Telemetry (log line -> CloudWatch metric in `MirrorCollective`):
+  `analysis_retry_enqueued` -> `PatternAnalysisRetryEnqueued` (one per
+  re-enqueue) and `analysis_retry_exhausted` -> `PatternAnalysisRetryExhausted`
+  (each read that finds the newest source already at the retry cap; such a
+  source stays `error`). Both lines carry the source id only.
 - `analysis_status` is a per-read overlay: it never changes `snapshot_id`.
 
 ## B6 dependencies (not done in B4)
 
-- **Publish / invalidate.** Atomic snapshot publish and invalidation on
-  observation store or delete (§4, §13).
+- **Publish / invalidate.** Atomic snapshot publish (B6). Evidence deletion
+  (conversation delete, account erasure) invalidates the published `current`
+  pointer through `PatternSnapshotRepo.invalidate` (see `erasure.py`), so
+  pointer-only readers such as the chat preflight stop seeing deleted
+  patterns at once; the next `GET /echo/snapshot` republishes.
 
 ## Cost and load
 

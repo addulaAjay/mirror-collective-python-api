@@ -186,3 +186,114 @@ async def test_conversation_deletion_erases_its_turns(conversation_module, monke
 
     assert await service.delete_conversation("c1", "u1") is True
     assert erased == [("u1", ["m1", "m2"])]
+
+
+# ── the published snapshot follows the deletion (M1) ──────────────────────
+
+SNAP_TABLE = "snap-erasure-test"
+
+
+@pytest.fixture
+def snapshots(monkeypatch):
+    from src.app.repositories.pattern_snapshot_repo import PatternSnapshotRepo
+
+    monkeypatch.setenv("DYNAMODB_PATTERN_SNAPSHOTS_TABLE", SNAP_TABLE)
+    session = FakeAioSession({SNAP_TABLE: FakeTable(primary_key=["user_id", "sk"])})
+    return PatternSnapshotRepo(session=session)
+
+
+async def test_conversation_deletion_invalidates_the_published_snapshot(
+    repo, snapshots
+):
+    from src.app.services.patterns.snapshot_service import PatternSnapshotService
+
+    now = parse_message_ts(TS2) + timedelta(minutes=1)
+    await _store(repo, "m1", TS1)
+    svc = PatternSnapshotService(repo, snapshots=snapshots)
+    before = await svc.current("u1", now=now)
+    assert [lp.loop_family for lp in before.loops] == ["overwhelm"]
+    assert await snapshots.get_current("u1") is not None
+
+    ok = await erasure.erase_conversation_evidence(
+        "u1",
+        [_message("m1", TS1)],
+        repo_factory=lambda: repo,
+        snapshots_factory=lambda: snapshots,
+    )
+
+    assert ok is True
+    # Pointer-only readers (chat preflight) stop seeing the deleted patterns
+    # at once, without waiting for a GET /echo/snapshot.
+    assert await snapshots.get_current("u1") is None
+    # The next snapshot read rebuilds from what is left.
+    after = await svc.current("u1", now=now)
+    assert after.loops == [] and after.snapshot_id != before.snapshot_id
+    assert (await snapshots.get_current("u1")).snapshot.snapshot_id == after.snapshot_id
+
+
+async def test_account_erasure_invalidates_the_published_snapshot(repo, snapshots):
+    from src.app.services.patterns.snapshot_service import PatternSnapshotService
+
+    await _store(repo, "m1", TS1)
+    now = parse_message_ts(TS1) + timedelta(minutes=1)
+    await PatternSnapshotService(repo, snapshots=snapshots).current("u1", now=now)
+
+    ok = await erasure.erase_user_evidence(
+        "u1", repo_factory=lambda: repo, snapshots_factory=lambda: snapshots
+    )
+
+    assert ok is True
+    assert await snapshots.get_current("u1") is None
+
+
+async def test_snapshot_invalidation_is_attempted_even_if_evidence_erasure_fails(
+    snapshots, caplog
+):
+    from src.app.repositories.pattern_snapshot_repo import PublishedSnapshot
+    from src.app.services.patterns.contract import SnapshotV11
+
+    snap = SnapshotV11(
+        snapshot_id="snap_a",
+        config_version="rr-1.1",
+        generated_at=parse_message_ts(TS1),
+        observed_through=None,
+        status="insufficient_evidence",
+        analysis_status="complete",
+        motif_session=None,
+        loops=[],
+    )
+    await snapshots.publish(
+        "u1",
+        PublishedSnapshot(
+            snapshot=snap, content_hash="h", version=1, previous_snapshot_id=None
+        ),
+        expected_version=None,
+    )
+    broken = MagicMock()
+    broken.delete_source = AsyncMock(side_effect=RuntimeError("ddb down"))
+
+    ok = await erasure.erase_conversation_evidence(
+        "u1",
+        [_message("m1", TS1)],
+        repo_factory=lambda: broken,
+        snapshots_factory=lambda: snapshots,
+    )
+
+    assert ok is False
+    assert await snapshots.get_current("u1") is None
+
+
+async def test_snapshot_invalidation_failure_is_logged_not_raised(repo, caplog):
+    await _store(repo, "m1", TS1)
+    broken = MagicMock()
+    broken.invalidate = AsyncMock(side_effect=RuntimeError("ddb down"))
+
+    ok = await erasure.erase_conversation_evidence(
+        "u1",
+        [_message("m1", TS1)],
+        repo_factory=lambda: repo,
+        snapshots_factory=lambda: broken,
+    )
+
+    assert ok is False
+    assert "pattern snapshot invalidation failed" in caplog.text

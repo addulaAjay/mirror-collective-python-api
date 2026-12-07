@@ -47,7 +47,7 @@ class ScoringConfig(BaseModel):
     min_confidence: float = Field(ge=0, le=1)
     # Analysis status / Retry (capture pipeline). Operational, not scoring:
     # they do not change any score, so they don't need a ``version`` bump.
-    analysis_pending_timeout_minutes: int = Field(default=20, gt=0)
+    analysis_pending_timeout_minutes: int = Field(default=60, gt=0)
     analysis_retry_min_interval_seconds: int = Field(default=60, gt=0)
     analysis_retry_max_per_source: int = Field(default=3, ge=0)
 

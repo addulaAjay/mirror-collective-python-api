@@ -227,6 +227,15 @@ provider:
               - '/'
               - - Fn::GetAtt: [ LifeAnchorsTable, Arn ]
                 - 'index/*'
+        # batch_writer is BatchWriteItem (25 deletes per request). Granted
+        # only on the tables whose code batch-writes: PatternObservationRepo's
+        # delete_source / erase_user (conversation and account deletion).
+        # tests/test_repository_iam_grants.py keeps this list exact.
+        - Effect: Allow
+          Action:
+            - dynamodb:BatchWriteItem
+          Resource:
+            - Fn::GetAtt: [ PatternObservationsTable, Arn ]
         # Reflection Room V1.1 capture pipeline (handoff §2 stage 1). The api
         # function sends a saved chat turn's ids to the queue; the consumer's
         # receive/delete grants are added by Serverless for the sqs event.
@@ -1778,6 +1787,32 @@ resources:
         TreatMissingData: notBreaching
         AlarmActions:
           - Ref: OpsAlertTopic
+
+    # Analysis Retry telemetry (services/patterns/capture/recovery.py).
+    # Recovery runs on every GET /echo/snapshot that sees analysis_status
+    # 'error', not only on the app's Retry button, so these count what it
+    # actually re-enqueues and how often a source runs out of retries.
+    PatternAnalysisRetryEnqueuedMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        FilterPattern: '"analysis_retry_enqueued"'
+        MetricTransformations:
+          - MetricName: PatternAnalysisRetryEnqueued
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
+
+    PatternAnalysisRetryExhaustedMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        FilterPattern: '"analysis_retry_exhausted"'
+        MetricTransformations:
+          - MetricName: PatternAnalysisRetryExhausted
+            MetricNamespace: MirrorCollective
+            MetricValue: "1"
+            DefaultValue: 0
 
     # Ops notifications. Subscriptions are added out of band (email/Slack)
     # so an address does not have to live in the repo.

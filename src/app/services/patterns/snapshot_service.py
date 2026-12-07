@@ -8,7 +8,11 @@ published snapshot, publishes a new immutable version (see
 snapshot_identity.py for why ids are chained, and pattern_snapshot_repo.py for
 the optimistic publish). Because every read recomputes from evidence, a
 deletion, a new observation or a freshness expiry is reflected immediately and
-the returned ``snapshot_id`` is always the current one.
+the returned ``snapshot_id`` is always the current one. Readers that use the
+stored pointer without rebuilding (chat preflight) rely on evidence deletion
+invalidating it (``PatternSnapshotRepo.invalidate``, called from
+capture/erasure.py); ``current`` republishes an invalidated pointer even when
+the rebuilt content is unchanged.
 
 Per-read overlays (not part of the snapshot's identity):
   * ``motif_session`` — the quiz motif; expiry changes the motif only (§16)
@@ -203,7 +207,10 @@ class PatternSnapshotService:
         now = now or datetime.now(timezone.utc)
 
         for _ in range(_MAX_PUBLISH_ATTEMPTS):
-            stored = await self.snapshots.get_current(user_id)
+            # The raw pointer, so an invalidated one (evidence was deleted)
+            # still chains the next version and fences older publishers.
+            pointer = await self.snapshots.get_pointer(user_id)
+            stored = pointer.snapshot if pointer else None
             scores, analysis = await self._evaluate(user_id, now)
             previous = stored.snapshot if stored else None
             candidate = self._assemble(
@@ -215,7 +222,8 @@ class PatternSnapshotService:
                 previous=previous,
             )
             digest = content_hash(candidate, self.content.version)
-            if stored is not None and stored.content_hash == digest:
+            invalidated = pointer is not None and pointer.invalidated
+            if stored is not None and not invalidated and stored.content_hash == digest:
                 return self._overlay(stored.snapshot, motif_session, analysis)
 
             published = PublishedSnapshot(
@@ -227,10 +235,10 @@ class PatternSnapshotService:
                     }
                 ),
                 content_hash=digest,
-                version=(stored.version if stored else 0) + 1,
+                version=(pointer.version if pointer else 0) + 1,
                 previous_snapshot_id=previous.snapshot_id if previous else None,
             )
-            expected = stored.version if stored else None
+            expected = pointer.version if pointer else None
             if await self.snapshots.publish(
                 user_id, published, expected_version=expected
             ):
