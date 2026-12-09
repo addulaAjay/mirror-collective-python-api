@@ -8,11 +8,18 @@ published snapshot, publishes a new immutable version (see
 snapshot_identity.py for why ids are chained, and pattern_snapshot_repo.py for
 the optimistic publish). Because every read recomputes from evidence, a
 deletion, a new observation or a freshness expiry is reflected immediately and
-the returned ``snapshot_id`` is always the current one.
+the returned ``snapshot_id`` is always the current one. Readers that use the
+stored pointer without rebuilding (chat preflight) rely on evidence deletion
+invalidating it (``PatternSnapshotRepo.invalidate``, called from
+capture/erasure.py); ``current`` republishes an invalidated pointer even when
+the rebuilt content is unchanged.
 
 Per-read overlays (not part of the snapshot's identity):
   * ``motif_session`` — the quiz motif; expiry changes the motif only (§16)
-  * ``analysis_status`` — extraction pipeline state for the latest source
+  * ``analysis_status`` — extraction pipeline state for the newest source:
+    ``pending`` while it is queued (marker written at enqueue), ``error`` if
+    extraction failed or it stayed pending past
+    ``analysis_pending_timeout_minutes``, else ``complete``
 """
 
 from __future__ import annotations
@@ -51,13 +58,41 @@ def _to_observation(rec: ObservationRecord) -> Observation:
     )
 
 
-def _analysis_status(sources: Sequence[SourceRecord], now: datetime) -> AnalysisStatus:
-    """Status of the newest processed source. A newer success clears an error."""
+def evidence_lookback(cfg: ScoringConfig) -> timedelta:
+    """Oldest evidence any active family can need: a family last seen
+    ``freshness_days`` ago still scores its baseline back to t − 2W."""
+    return timedelta(days=cfg.freshness_days + 2 * cfg.window_days)
+
+
+def latest_source(
+    sources: Sequence[SourceRecord], now: datetime
+) -> Optional[SourceRecord]:
+    """The user's newest source (by when it was said, then last status)."""
     seen = [s for s in sources if s.observed_at <= now]
     if not seen:
+        return None
+    return max(seen, key=lambda s: (s.observed_at, s.processed_at))
+
+
+def effective_status(
+    source: SourceRecord, now: datetime, pending_timeout: timedelta
+) -> AnalysisStatus:
+    """``pending`` past the timeout is ``error``: the extraction is lost or
+    stuck, and the app should offer Retry instead of polling forever."""
+    if source.status == "pending":
+        return "error" if now - source.processed_at > pending_timeout else "pending"
+    return source.status
+
+
+def _analysis_status(
+    sources: Sequence[SourceRecord], now: datetime, pending_timeout: timedelta
+) -> AnalysisStatus:
+    """Status of the newest source: queued -> pending, failed or timed out ->
+    error. A newer success clears an older error or stuck pending."""
+    latest = latest_source(sources, now)
+    if latest is None:
         return "complete"
-    latest = max(seen, key=lambda s: (s.observed_at, s.processed_at))
-    return "error" if latest.status == "error" else "complete"
+    return effective_status(latest, now, pending_timeout)
 
 
 class PatternSnapshotService:
@@ -75,9 +110,11 @@ class PatternSnapshotService:
 
     @property
     def lookback(self) -> timedelta:
-        """Oldest evidence any active family can need: a family last seen
-        ``freshness_days`` ago still scores its baseline back to t − 2W."""
-        return timedelta(days=self.cfg.freshness_days + 2 * self.cfg.window_days)
+        return evidence_lookback(self.cfg)
+
+    @property
+    def pending_timeout(self) -> timedelta:
+        return timedelta(minutes=self.cfg.analysis_pending_timeout_minutes)
 
     # ── evidence → scores ─────────────────────────────────────────────────
 
@@ -104,7 +141,7 @@ class PatternSnapshotService:
                 scores = [
                     score_family(old.loop_family, [_to_observation(old)], now, self.cfg)
                 ]
-        return scores, _analysis_status(window.sources, now)
+        return scores, _analysis_status(window.sources, now, self.pending_timeout)
 
     def _assemble(
         self,
@@ -170,7 +207,10 @@ class PatternSnapshotService:
         now = now or datetime.now(timezone.utc)
 
         for _ in range(_MAX_PUBLISH_ATTEMPTS):
-            stored = await self.snapshots.get_current(user_id)
+            # The raw pointer, so an invalidated one (evidence was deleted)
+            # still chains the next version and fences older publishers.
+            pointer = await self.snapshots.get_pointer(user_id)
+            stored = pointer.snapshot if pointer else None
             scores, analysis = await self._evaluate(user_id, now)
             previous = stored.snapshot if stored else None
             candidate = self._assemble(
@@ -182,7 +222,8 @@ class PatternSnapshotService:
                 previous=previous,
             )
             digest = content_hash(candidate, self.content.version)
-            if stored is not None and stored.content_hash == digest:
+            invalidated = pointer is not None and pointer.invalidated
+            if stored is not None and not invalidated and stored.content_hash == digest:
                 return self._overlay(stored.snapshot, motif_session, analysis)
 
             published = PublishedSnapshot(
@@ -194,10 +235,10 @@ class PatternSnapshotService:
                     }
                 ),
                 content_hash=digest,
-                version=(stored.version if stored else 0) + 1,
+                version=(pointer.version if pointer else 0) + 1,
                 previous_snapshot_id=previous.snapshot_id if previous else None,
             )
-            expected = stored.version if stored else None
+            expected = pointer.version if pointer else None
             if await self.snapshots.publish(
                 user_id, published, expected_version=expected
             ):

@@ -179,6 +179,64 @@ async def test_error_followed_by_success_is_complete(repo):
     assert snap.analysis_status == "complete"
 
 
+async def _queue(repo, *, minutes_ago, source="queued", user="u1", marked_ago=None):
+    """A source that was enqueued but not processed yet (pending marker)."""
+    at = NOW - timedelta(minutes=minutes_ago)
+    marked = NOW - timedelta(minutes=minutes_ago if marked_ago is None else marked_ago)
+    await repo.mark_pending(
+        SourceRecord.pending(
+            user_id=user,
+            source_id=source,
+            source_version=1,
+            source_type="chat",
+            observed_at=at,
+            marked_at=marked,
+            conversation_id="c1",
+            message_ts=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        )
+    )
+
+
+async def test_newest_source_still_queued_reports_pending(repo):
+    await _say(repo, days_ago=1, family="pressure", level=3)
+    await _queue(repo, minutes_ago=1)
+    snap = await PatternSnapshotService(repo).build("u1", now=NOW)
+    assert snap.analysis_status == "pending"
+    assert [loop.loop_family for loop in snap.loops] == ["pressure"]  # §14 kept
+
+
+async def test_pending_older_than_the_timeout_is_an_error(repo):
+    svc = PatternSnapshotService(repo)
+    timeout = svc.cfg.analysis_pending_timeout_minutes
+    await _queue(repo, minutes_ago=timeout + 1)
+    assert (await svc.build("u1", now=NOW)).analysis_status == "error"
+    await _queue(repo, minutes_ago=timeout - 1, source="fresh")
+    assert (await svc.build("u1", now=NOW)).analysis_status == "pending"
+
+
+async def test_pending_timeout_exceeds_worst_case_extraction_and_queue_delay(repo):
+    """Lambda timeout (120s) + the backlog alarm threshold (15 min)."""
+    cfg = PatternSnapshotService(repo).cfg
+    assert cfg.analysis_pending_timeout_minutes * 60 > 120 + 15 * 60
+
+
+async def test_older_pending_behind_a_newer_result_is_complete(repo):
+    await _queue(repo, minutes_ago=90, marked_ago=90)  # stuck, but older
+    await _say(repo, days_ago=0, family="pressure", level=3)
+    snap = await PatternSnapshotService(repo).build("u1", now=NOW)
+    assert snap.analysis_status == "complete"
+
+
+async def test_pending_does_not_change_snapshot_identity(repo, snapshots):
+    await _say(repo, days_ago=0, family="pressure", level=3)
+    svc = PatternSnapshotService(repo, snapshots=snapshots)
+    before = await svc.current("u1", now=NOW)
+    await _queue(repo, minutes_ago=0)
+    after = await svc.current("u1", now=NOW)
+    assert after.analysis_status == "pending"
+    assert after.snapshot_id == before.snapshot_id
+
+
 # ── publishing: immutable, versioned snapshots ──────────────────────────
 
 SNAP_TABLE = "mc_pattern_snapshots-test"
@@ -304,3 +362,31 @@ async def test_snapshot_never_contains_source_text_or_ids(repo, snapshots):
         "u1", now=NOW
     )
     assert "msg-secret-1" not in snap.model_dump_json()
+
+
+async def test_invalidated_pointer_is_republished_on_the_next_read(repo, snapshots):
+    # Evidence deletion invalidates the pointer even when the rebuilt content
+    # happens to match; the next read must make it readable again.
+    await _say(repo, days_ago=0, family="grief", level=3)
+    svc = PatternSnapshotService(repo, snapshots=snapshots)
+    first = await svc.current("u1", now=NOW)
+    await snapshots.invalidate("u1")
+    assert await snapshots.get_current("u1") is None
+
+    second = await svc.current("u1", now=NOW)
+
+    stored = await snapshots.get_current("u1")
+    assert stored is not None and stored.snapshot.snapshot_id == second.snapshot_id
+    assert second.loops == first.loops
+    assert stored.version == 3  # 1 published, 2 invalidated, 3 republished
+    assert stored.previous_snapshot_id == first.snapshot_id
+
+
+async def test_invalidation_before_any_publish_still_publishes(repo, snapshots):
+    await _say(repo, days_ago=0, family="grief", level=3)
+    await snapshots.invalidate("u1")
+    svc = PatternSnapshotService(repo, snapshots=snapshots)
+    snap = await svc.current("u1", now=NOW)
+    stored = await snapshots.get_current("u1")
+    assert stored is not None and stored.snapshot.snapshot_id == snap.snapshot_id
+    assert stored.previous_snapshot_id is None

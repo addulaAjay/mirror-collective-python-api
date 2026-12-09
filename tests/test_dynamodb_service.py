@@ -447,3 +447,101 @@ async def test_mark_soul_ping_read_idempotent_when_already_read(dynamodb_service
 
     assert out is True  # already read → success without a rewrite
     table.update_item.assert_not_called()
+
+
+# ── delete_conversation ──────────────────────────────────────────────────
+
+
+class _FakeBatch:
+    def __init__(self, deleted: List[Dict[str, Any]]):
+        self._deleted = deleted
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def delete_item(self, Key):  # noqa: N803 — boto3 API
+        self._deleted.append(Key)
+
+
+def _install_conversation_tables(
+    service: Any, pages: List[List[Dict[str, Any]]], owned: bool
+) -> Dict[str, Any]:
+    state: Dict[str, Any] = {"deleted": [], "queries": [], "conv_deleted": False}
+
+    async def _query(**kwargs):
+        state["queries"].append(kwargs)
+        i = kwargs.get("ExclusiveStartKey", {}).get("i", 0)
+        out: Dict[str, Any] = {"Items": pages[i]}
+        if i + 1 < len(pages):
+            out["LastEvaluatedKey"] = {"i": i + 1}
+        return out
+
+    messages = MagicMock()
+    messages.query = AsyncMock(side_effect=_query)
+    messages.batch_writer = lambda: _FakeBatch(state["deleted"])
+
+    async def _get_item(**_kw):
+        return {"Item": {"conversation_id": "c1"}} if owned else {}
+
+    async def _delete_item(**_kw):
+        state["conv_deleted"] = True
+        return {}
+
+    conversations = MagicMock()
+    conversations.get_item = AsyncMock(side_effect=_get_item)
+    conversations.delete_item = AsyncMock(side_effect=_delete_item)
+
+    service.messages_table = "messages"
+    service.conversations_table = "conversations"
+    fake_resource = MagicMock()
+
+    async def _table(name):
+        return messages if name == "messages" else conversations
+
+    fake_resource.Table = AsyncMock(side_effect=_table)
+
+    async def _get_resource():
+        return fake_resource
+
+    service._get_resource = _get_resource  # type: ignore[assignment]
+    return state
+
+
+def _msgs(n: int, start: int = 0) -> List[Dict[str, Any]]:
+    return [
+        {"conversation_id": "c1", "timestamp": f"t{i}"} for i in range(start, start + n)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_deletes_every_page_of_messages(dynamodb_service_cls):
+    # A query returns at most 1 MB; a long conversation spans several pages.
+    DynamoDBService, _ = dynamodb_service_cls
+    service = DynamoDBService.__new__(DynamoDBService)
+    state = _install_conversation_tables(
+        service, [_msgs(2), _msgs(2, 2), _msgs(1, 4)], owned=True
+    )
+
+    assert await service.delete_conversation("c1", "u1") is True
+
+    assert len(state["deleted"]) == 5
+    assert len(state["queries"]) == 3
+    assert state["queries"][1]["ExclusiveStartKey"] == {"i": 1}
+    assert state["conv_deleted"] is True
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_of_another_user_deletes_nothing(
+    dynamodb_service_cls,
+):
+    DynamoDBService, _ = dynamodb_service_cls
+    service = DynamoDBService.__new__(DynamoDBService)
+    state = _install_conversation_tables(service, [_msgs(3)], owned=False)
+
+    assert await service.delete_conversation("c1", "intruder") is False
+
+    assert state["deleted"] == [], "messages deleted before the ownership check"
+    assert state["conv_deleted"] is False

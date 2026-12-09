@@ -104,3 +104,63 @@ async def test_delete_for_user(repo):
     assert await repo.delete_for_user("u1") == 3
     assert await repo.get_current("u1") is None
     assert await repo.get_current("u2") is not None
+
+
+# ── invalidation after evidence deletion (M1) ─────────────────────────────
+
+
+async def test_invalidate_hides_the_pointer_from_readers(repo):
+    first = _published("snap_a", 1)
+    await repo.publish("u1", first, expected_version=None)
+
+    await repo.invalidate("u1")
+
+    # Pointer-only readers (chat preflight) never see patterns built from
+    # deleted evidence.
+    assert await repo.get_current("u1") is None
+    pointer = await repo.get_pointer("u1")
+    assert pointer is not None and pointer.invalidated is True
+    # The last published snapshot is kept for the chain and trends; the
+    # pointer version moved so older publishers lose their compare-and-set.
+    assert pointer.snapshot.snapshot == first.snapshot
+    assert pointer.snapshot.content_hash == first.content_hash
+    assert pointer.version == 2
+
+
+async def test_invalidate_fences_a_publisher_that_read_before_it(repo):
+    await repo.publish("u1", _published("snap_a", 1), expected_version=None)
+    await repo.invalidate("u1")
+    # A build from before the deletion loses its compare-and-set.
+    assert (
+        await repo.publish("u1", _published("snap_b", 2), expected_version=1) is False
+    )
+    assert await repo.get_current("u1") is None
+
+
+async def test_invalidate_without_a_pointer_fences_a_first_publish(repo):
+    await repo.invalidate("u1")
+    assert await repo.get_current("u1") is None
+    assert (
+        await repo.publish("u1", _published("snap_a", 1), expected_version=None)
+        is False
+    )
+    pointer = await repo.get_pointer("u1")
+    assert pointer is not None and pointer.snapshot is None and pointer.version == 1
+
+
+async def test_publish_after_invalidation_makes_the_pointer_readable(repo):
+    await repo.publish("u1", _published("snap_a", 1), expected_version=None)
+    await repo.invalidate("u1")
+    fresh = _published("snap_b", 3, prev="snap_a", h="h2")
+    assert await repo.publish("u1", fresh, expected_version=2) is True
+    assert await repo.get_current("u1") == fresh
+    assert (await repo.get_pointer("u1")).invalidated is False
+
+
+async def test_invalidate_is_repeatable(repo):
+    await repo.publish("u1", _published("snap_a", 1), expected_version=None)
+    await repo.invalidate("u1")
+    await repo.invalidate("u1")
+    pointer = await repo.get_pointer("u1")
+    assert pointer.invalidated is True and pointer.version == 3
+    assert await repo.get_current("u2") is None

@@ -3,11 +3,14 @@
 Implements just enough surface to drive ``put_item``, ``get_item``, ``query``,
 ``update_item``, ``delete_item`` for unit testing repos without DynamoDB Local.
 
-Does **not** replicate boto3 behavior in full — projection expressions, batch
-ops, transactions and consistent-read semantics are absent. ``put_item``
-honours a ``ConditionExpression`` built from ``boto3.dynamodb.conditions``
-(incl. ``attribute_exists`` / ``attribute_not_exists``) and raises the same
-``ConditionalCheckFailedException`` ClientError as boto3.
+Does **not** replicate boto3 behavior in full — projection expressions,
+transactions and consistent-read semantics are absent (``ConsistentRead`` is
+accepted and recorded in ``read_calls`` so tests can assert it was
+requested). ``put_item`` honours a ``ConditionExpression`` built from
+``boto3.dynamodb.conditions`` (incl. ``attribute_exists`` /
+``attribute_not_exists``) and raises the same ``ConditionalCheckFailedException``
+ClientError as boto3; so does ``delete_item``. ``batch_writer`` is supported
+as a thin wrapper over ``put_item`` / ``delete_item``. Tests that need more should use DynamoDB Local.
 
 Usage in a test::
 
@@ -124,6 +127,8 @@ class FakeTable:
         self.indexes: Dict[str, List[str]] = indexes or {}
         # Items keyed by tuple(primary_key_values).
         self._items: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        # (method, kwargs-without-condition) for every get_item/query call.
+        self.read_calls: List[Tuple[str, Dict[str, Any]]] = []
 
     # -------------------- helpers --------------------
 
@@ -157,14 +162,22 @@ class FakeTable:
         self._items[key] = copy.deepcopy(Item)
         return {}
 
-    async def get_item(self, *, Key: Dict[str, Any], **_: Any) -> Dict[str, Any]:
+    async def get_item(self, *, Key: Dict[str, Any], **kw: Any) -> Dict[str, Any]:
+        self.read_calls.append(("get_item", dict(kw)))
         item = self._items.get(self._key_tuple(Key))
         if item is None:
             return {}
         return {"Item": copy.deepcopy(item)}
 
-    async def delete_item(self, *, Key: Dict[str, Any], **_: Any) -> Dict[str, Any]:
-        self._items.pop(self._key_tuple(Key), None)
+    async def delete_item(
+        self, *, Key: Dict[str, Any], ConditionExpression: Any = None, **_: Any
+    ) -> Dict[str, Any]:
+        key = self._key_tuple(Key)
+        if ConditionExpression is not None and not _eval_condition(
+            ConditionExpression, self._items.get(key, {})
+        ):
+            raise _conditional_check_failed("DeleteItem")
+        self._items.pop(key, None)
         return {}
 
     async def query(
@@ -174,8 +187,9 @@ class FakeTable:
         IndexName: Optional[str] = None,
         ScanIndexForward: bool = True,
         Limit: Optional[int] = None,
-        **_: Any,
+        **kw: Any,
     ) -> Dict[str, Any]:
+        self.read_calls.append(("query", dict(kw)))
         if IndexName is None:
             sort_attr = self.primary_key[1] if len(self.primary_key) > 1 else None
         else:
@@ -196,6 +210,9 @@ class FakeTable:
         if Limit is not None:
             results = results[:Limit]
         return {"Items": results, "Count": len(results)}
+
+    def batch_writer(self) -> "_FakeBatchWriter":
+        return _FakeBatchWriter(self)
 
     async def scan(self, **_: Any) -> Dict[str, Any]:
         items = self._all_items()
@@ -244,6 +261,25 @@ def _conditional_check_failed(operation: str) -> Exception:
         },
         operation,
     )
+
+
+class _FakeBatchWriter:
+    """Async context manager mirroring aioboto3's ``table.batch_writer()``."""
+
+    def __init__(self, table: FakeTable):
+        self._table = table
+
+    async def __aenter__(self) -> "_FakeBatchWriter":
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+    async def put_item(self, *, Item: Dict[str, Any]) -> None:
+        await self._table.put_item(Item=Item)
+
+    async def delete_item(self, *, Key: Dict[str, Any]) -> None:
+        await self._table.delete_item(Key=Key)
 
 
 def _reject_floats(value: Any) -> None:

@@ -67,6 +67,7 @@ from ..services.openai_service import (  # noqa: F401  (OpenAIService patched in
     OpenAIService,
     get_openai_service,
 )
+from ..services.patterns.capture.enqueue import CaptureEnqueuer, get_capture_enqueuer
 from ..services.quiz_questions_loader import (
     get_quiz_questions as load_bundled_quiz_questions,
 )
@@ -419,6 +420,7 @@ async def mirrorgpt_chat(
     conversation_service: "ConversationService" = Depends(get_conversation_service),
     current_user: Dict[str, Any] = Depends(get_user_with_profile),
     orchestrator: MirrorOrchestrator = Depends(get_mirror_orchestrator),
+    capture: CaptureEnqueuer = Depends(get_capture_enqueuer),
 ):
     """
     Enhanced mirror chat with complete archetype analysis and pattern detection
@@ -618,7 +620,7 @@ async def mirrorgpt_chat(
                     else request.message
                 )
 
-                await asyncio.gather(
+                saved_user_message, _ = await asyncio.gather(
                     conversation_service.add_message_with_mirrorgpt_analysis(
                         conversation_id=conversation_id,
                         user_id=current_user["id"],
@@ -645,6 +647,20 @@ async def mirrorgpt_chat(
                     conversation_id=conversation_id,
                     user_id=current_user["id"],
                 )
+
+                # Reflection Room rr-1.1 capture (handoff §2 stage 1): hand the
+                # saved turn to the extraction queue by id. Best-effort and
+                # time-boxed inside the enqueuer; OFF unless the stage's
+                # capture-mode parameter turns it on. Attachment turns are
+                # skipped: their stored text includes a model-written image
+                # description, which is not the user's own words.
+                if not decoded_attachments:
+                    await capture.enqueue_chat_turn(
+                        user_id=current_user["id"],
+                        conversation_id=conversation_id,
+                        message_id=saved_user_message.message_id,
+                        message_ts=saved_user_message.timestamp,
+                    )
             except Exception as e:
                 logger.warning(f"Failed to save messages to conversation: {e}")
 

@@ -102,6 +102,21 @@ conversation_service_patcher = patch(
 openai_orchestrator_patcher = patch("src.app.api.mirrorgpt_routes.OpenAIService")
 # Patch DynamoDB in MirrorOrchestrator dependency
 dynamodb_orchestrator_patcher = patch("src.app.api.mirrorgpt_routes.DynamoDBService")
+# Account/conversation deletion erase Reflection Room evidence through a real
+# PatternObservationRepo by default. Without this, any test that deletes an
+# account would send a DynamoDB request using the developer's AWS creds.
+# Tests that exercise erasure inject their own repo (repo_factory=...).
+pattern_erasure_patcher = patch(
+    "src.app.services.patterns.capture.erasure.PatternObservationRepo",
+    return_value=Mock(
+        erase_user=AsyncMock(return_value=0), delete_source=AsyncMock(return_value=0)
+    ),
+)
+# Evidence deletion also invalidates the published snapshot pointer.
+pattern_snapshot_invalidation_patcher = patch(
+    "src.app.services.patterns.capture.erasure.PatternSnapshotRepo",
+    return_value=Mock(invalidate=AsyncMock(return_value=None)),
+)
 
 # Start the patchers
 boto3_patcher.start()
@@ -112,6 +127,8 @@ mock_openai_health_class = openai_client_patcher.start()
 mock_conversation_service_class = conversation_service_patcher.start()
 mock_openai_orchestrator_class = openai_orchestrator_patcher.start()
 mock_dynamodb_orchestrator_class = dynamodb_orchestrator_patcher.start()
+pattern_erasure_patcher.start()
+pattern_snapshot_invalidation_patcher.start()
 
 
 # Mock authentication to return test user
@@ -271,6 +288,8 @@ GLOBAL_PATCHES = [
     conversation_service_patcher,
     openai_orchestrator_patcher,
     dynamodb_orchestrator_patcher,
+    pattern_erasure_patcher,
+    pattern_snapshot_invalidation_patcher,
 ]
 
 
