@@ -2006,7 +2006,7 @@ custom:
   patternCapture:
     mode:
       staging: 'off'
-      production-v2: 'off'
+      production-v2: 'all'
     modeForStage: ${self:custom.patternCapture.mode.${self:provider.stage}, 'off'}
   pythonRequirements:
     # Strip *.pyc, __pycache__, dist-info and bundled tests out of the
