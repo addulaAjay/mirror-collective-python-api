@@ -10,6 +10,7 @@ committed file drifts from this generator.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, cast
@@ -59,55 +60,58 @@ def _history(
     return out
 
 
-def _snapshot(
-    name: str,
-    observations: List[Observation],
-    now: datetime = NOW,
-    analysis_status: str = "complete",
-    motif: bool = True,
-) -> dict:
+@dataclass(frozen=True)
+class Case:
+    """Inputs for one fixture. Also replayed through real storage and
+    GET /echo/snapshot by tests/test_echo_snapshot_routes.py."""
+
+    observations: List[Observation]
+    now: datetime = NOW
+    analysis_status: str = "complete"
+    motif: bool = True
+
+
+def _snapshot(name: str, case: Case) -> dict:
     cfg = load_scoring_config()
-    scores = [score_family(f, observations, now=now, cfg=cfg) for f in FAMILIES]
+    scores = [
+        score_family(f, case.observations, now=case.now, cfg=cfg) for f in FAMILIES
+    ]
     snap = build_snapshot(
         scores,
-        now=now,
+        now=case.now,
         cfg=cfg,
         content=load_content(),
         snapshot_id=f"snap_{name}",
-        generated_at=now + timedelta(seconds=2),
-        analysis_status=cast(AnalysisStatus, analysis_status),
-        motif_session=MOTIF if motif else None,
+        generated_at=case.now + timedelta(seconds=2),
+        analysis_status=cast(AnalysisStatus, case.analysis_status),
+        motif_session=MOTIF if case.motif else None,
         previous=None,
     )
     return json.loads(snap.model_dump_json())
 
 
-CASES: Dict[str, Callable[[], dict]] = {
+CASES: Dict[str, Callable[[], Case]] = {
     # Handoff §6: overwhelm 0.75 vs 0.50 → rising, high.
-    "section6_rising_high": lambda: _snapshot(
-        "section6_rising_high",
+    "section6_rising_high": lambda: Case(
         _history(
             "overwhelm", [2, 2, 2], [3, 3, 3], tags=["overload", "competing_demands"]
         ),
     ),
     # Handoff §6 last paragraph / Maya's first visit: one level-3 observation.
-    "first_observation": lambda: _snapshot(
-        "first_observation",
+    "first_observation": lambda: Case(
         _history("overwhelm", [], [3], tags=["overload", "competing_demands"]),
     ),
     # Four loops: Signature/Moment show the top 3, Map all 4. One of each
     # trend kind incl. Building history and
     # a high-intensity softening loop.
-    "four_mixed": lambda: _snapshot(
-        "four_mixed",
+    "four_mixed": lambda: Case(
         _history("overwhelm", [2, 2, 2], [3, 3, 3])
         + _history("pressure", [2, 2], [2, 2])
         + _history("grief", [4, 4, 4], [3, 3, 3])
         + _history("transition", [], [2]),
     ),
     # Map shows up to six.
-    "six_families": lambda: _snapshot(
-        "six_families",
+    "six_families": lambda: Case(
         _history("pressure", [1, 1], [3, 3])
         + _history("overwhelm", [2, 2, 2], [3, 3, 3])
         + _history("grief", [4, 4, 4], [3, 3, 3])
@@ -116,29 +120,26 @@ CASES: Dict[str, Callable[[], dict]] = {
         + _history("transition", [3, 3], [2, 2]),
     ),
     # Constrained agency: active despite score 0.
-    "agency_low": lambda: _snapshot(
-        "agency_low", _history("agency", [], [0], tags=["agency_low"])
-    ),
+    "agency_low": lambda: Case(_history("agency", [], [0], tags=["agency_low"])),
     # No accepted language evidence yet (quiz alone never creates loops).
-    "insufficient_evidence": lambda: _snapshot("insufficient_evidence", []),
+    "insufficient_evidence": lambda: Case([]),
     # Evidence exists but is older than 7 days.
-    "stale": lambda: _snapshot(
-        "stale",
+    "stale": lambda: Case(
         _history("overwhelm", [], [3, 3]),
         now=NOW + timedelta(days=9),
         motif=False,
     ),
     # Fresh but weak evidence: ready with no loops ("no_active" message).
-    "no_active": lambda: _snapshot("no_active", _history("overwhelm", [], [1])),
+    "no_active": lambda: Case(_history("overwhelm", [], [1])),
     # Extraction still running; last valid loops kept.
-    "analysis_pending": lambda: _snapshot(
-        "analysis_pending", _history("overwhelm", [], [3]), analysis_status="pending"
+    "analysis_pending": lambda: Case(
+        _history("overwhelm", [], [3]), analysis_status="pending"
     ),
 }
 
 
 def build_all() -> Dict[str, dict]:
-    return {name: make() for name, make in CASES.items()}
+    return {name: _snapshot(name, make()) for name, make in CASES.items()}
 
 
 def main() -> None:

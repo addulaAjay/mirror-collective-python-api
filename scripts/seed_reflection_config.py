@@ -41,6 +41,7 @@ def _check(label: str, condition: bool, detail: str = "") -> None:
 
 
 def main() -> int:
+    from src.app.services.echo.snapshot_service import V1_SUPPORTED_LOOPS
     from src.app.services.echo.tone_library_loader import load_tone_library
     from src.app.services.practice.catalog_loader import load_practice_catalog
     from src.app.services.practice.personalization_loader import (
@@ -50,11 +51,6 @@ def main() -> int:
     from src.app.services.practice.settings_loader import load_micro_practice_settings
     from src.app.services.reflection.motif_mapping_loader import load_motif_mapping
     from src.app.services.reflection.quiz_rules_loader import load_quiz_rules
-    from src.app.services.reflection.quiz_to_loop_seeding_loader import (
-        SUPPORTED_LOOPS,
-        SUPPORTED_TONES,
-        load_quiz_to_loop_seeding,
-    )
 
     qr = load_quiz_rules()
     _check(
@@ -85,27 +81,6 @@ def main() -> int:
         f"missing tags: {sorted(missing)}",
     )
 
-    qs = load_quiz_to_loop_seeding()
-    _check("quiz_to_loop_seeding: top_n=3", qs.config.top_n == 3)
-    _check(
-        "quiz_to_loop_seeding: every contribution loop is in V1 supported set",
-        all(
-            c.loop in SUPPORTED_LOOPS
-            for q in qs.contributions.values()
-            for ans in q.answers.values()
-            for c in ans
-        ),
-    )
-    _check(
-        "quiz_to_loop_seeding: every contribution tone is in V1 supported set",
-        all(
-            c.tone in SUPPORTED_TONES
-            for q in qs.contributions.values()
-            for ans in q.answers.values()
-            for c in ans
-        ),
-    )
-
     tl = load_tone_library()
     _check("tone_library: 6 loops", len(tl.loops) == 6)
     pairs = sum(len(b.tones) for b in tl.loops.values())
@@ -118,7 +93,7 @@ def main() -> int:
     rule_loops = {r.when.loop_id for r in pr.rules}
     _check(
         "practice_rules: rules cover all 6 V1 loops",
-        rule_loops == set(SUPPORTED_LOOPS),
+        rule_loops == set(V1_SUPPORTED_LOOPS),
         f"got {sorted(rule_loops)}",
     )
 

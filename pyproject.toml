@@ -42,10 +42,6 @@ ignore_errors = true
 # resolve correctly at runtime but trip mypy's valid-type check. Pydantic v2
 # rewriting (Annotated[float, Field(...)]) is a follow-up — not blocking V1.
 [[tool.mypy.overrides]]
-module = "src.app.services.reflection.quiz_to_loop_seeding_loader"
-ignore_errors = true
-
-[[tool.mypy.overrides]]
 module = "src.app.services.practice.catalog_loader"
 ignore_errors = true
 

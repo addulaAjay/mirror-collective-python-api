@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from src.app.core.exceptions import ConfigLoadError, MotifNotFound
+from src.app.services.echo.snapshot_service import V1_SUPPORTED_LOOPS
 from src.app.services.echo.tone_library_loader import load_tone_library
 from src.app.services.practice.catalog_loader import load_practice_catalog
 from src.app.services.practice.personalization_loader import (
@@ -22,11 +23,8 @@ from src.app.services.practice.settings_loader import load_micro_practice_settin
 from src.app.services.reflection import _config_io
 from src.app.services.reflection.motif_mapping_loader import load_motif_mapping
 from src.app.services.reflection.quiz_rules_loader import load_quiz_rules
-from src.app.services.reflection.quiz_to_loop_seeding_loader import (
-    SUPPORTED_LOOPS,
-    SUPPORTED_TONES,
-    load_quiz_to_loop_seeding,
-)
+
+SUPPORTED_LOOPS = tuple(sorted(V1_SUPPORTED_LOOPS))
 
 # ============================================================
 # Fixtures
@@ -149,62 +147,6 @@ class TestMotifMappingLoader:
         }
         for tag in all_quiz_tags:
             mapping.lookup(tag)  # raises if missing
-
-
-# ============================================================
-# quiz_to_loop_seeding_loader
-# ============================================================
-
-
-class TestQuizToLoopSeedingLoader:
-    def test_top_n_3_min_seed_score_0_45(self):
-        cfg = load_quiz_to_loop_seeding().config
-        assert cfg.top_n == 3
-        assert cfg.min_seed_score == 0.45
-
-    def test_intensity_floor_ceiling(self):
-        cfg = load_quiz_to_loop_seeding().config
-        assert cfg.intensity_floor == 0.50
-        assert cfg.intensity_ceiling == 0.85
-
-    def test_q3_weight_highest(self):
-        seeding = load_quiz_to_loop_seeding()
-        weights = {q: c.weight for q, c in seeding.contributions.items()}
-        assert weights["q3"] >= max(weights["q1"], weights["q2"], weights["q4"])
-
-    def test_grounded_seeds_no_loops(self):
-        # Spec §4.8: "grounded" is a settled state and intentionally seeds nothing.
-        seeding = load_quiz_to_loop_seeding()
-        assert seeding.contributions["q1"].answers["grounded"] == []
-
-    def test_all_contributions_use_v1_loops_and_tones(self):
-        seeding = load_quiz_to_loop_seeding()
-        for q, qc in seeding.contributions.items():
-            for ans, contribs in qc.answers.items():
-                for c in contribs:
-                    assert c.loop in SUPPORTED_LOOPS, (q, ans, c.loop)
-                    assert c.tone in SUPPORTED_TONES, (q, ans, c.tone)
-
-    def test_unsupported_loop_in_config_raises(self, tmp_path, monkeypatch):
-        bad = tmp_path / "bad_seeding.yaml"
-        bad.write_text(
-            "version: 1\n"
-            "config: {top_n: 3, min_seed_score: 0.45, intensity_floor: 0.5,"
-            " intensity_ceiling: 0.85, tone_tiebreak_priority: [rising]}\n"
-            "contributions:\n"
-            "  q1:\n"
-            "    weight: 1.0\n"
-            "    answers:\n"
-            "      curious:\n"
-            "        - {loop: clarity, tone: rising, score: 0.5}\n"
-            "  q2: {weight: 0.7, answers: {}}\n"
-            "  q3: {weight: 1.5, answers: {}}\n"
-            "  q4: {weight: 0.7, answers: {}}\n"
-        )
-        monkeypatch.setenv("REFLECTION_QUIZ_TO_LOOP_SEEDING_PATH", str(bad))
-        _config_io.clear_all_loader_caches()
-        with pytest.raises(ConfigLoadError, match="Unsupported loop"):
-            load_quiz_to_loop_seeding()
 
 
 # ============================================================

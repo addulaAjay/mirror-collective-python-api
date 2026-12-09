@@ -1,11 +1,15 @@
 """Reflection Room V1 — quiz + room override routes (spec §6.1, §6.5).
 
 Routes:
-  POST /reflection/quiz       — score quiz, assign motif, seed loops
+  POST /reflection/quiz       — score quiz, assign motif (never seeds patterns)
   PUT  /me/reflection/room    — apply room-skin override
 
 Inline Pydantic models follow existing repo convention (see echo_routes.py).
 The response envelope ``{success, data, message}`` matches the existing API.
+
+Handoff V1.1 §1, §8, §14: the quiz assigns a motif only. It never creates,
+seeds or resets pattern loops — those come only from the user's own language
+(services/patterns). The V1 quiz→loop seeder was removed.
 """
 
 from __future__ import annotations
@@ -25,11 +29,9 @@ from ..core.exceptions import (
 from ..core.idempotency import extract_client_key
 from ..core.security import get_current_user
 from ..models.reflection_session import ReflectionSession
-from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
 from ..services.idempotency_service import IdempotencyService, get_idempotency_service
 from ..services.reflection import session_lifecycle
-from ..services.reflection.loop_seeder import seed_loops_from_quiz
 from ..services.reflection.motif_mapper import (
     MotifPayload,
     build_motif_payload,
@@ -39,7 +41,6 @@ from ..services.reflection.motif_mapper import (
 )
 from ..services.reflection.quiz_rules_loader import load_quiz_rules
 from ..services.reflection.quiz_scorer import score_quiz
-from ..services.reflection.quiz_to_loop_seeding_loader import load_quiz_to_loop_seeding
 from ..services.reflection.room_skin_resolver import resolve_override
 
 logger = logging.getLogger(__name__)
@@ -137,17 +138,13 @@ def get_reflection_session_repo() -> ReflectionSessionRepo:
     return ReflectionSessionRepo()
 
 
-def get_echo_loop_state_repo() -> EchoLoopStateRepo:
-    return EchoLoopStateRepo()
-
-
 def get_idempotency() -> IdempotencyService:
     return get_idempotency_service()
 
 
 # Idempotency route namespace for POST /reflection/quiz. Scopes the client's
 # Idempotency-Key under (user_id, this route) so a retried submission replays
-# the original response without re-seeding loop state.
+# the original response without re-scoring.
 _QUIZ_ROUTE_ID = "submit_quiz"
 
 
@@ -191,34 +188,6 @@ def _quiz_data(
     )
 
 
-async def _seed_loops_for_session(
-    user_id: str,
-    answers: Dict[str, str],
-    repo: EchoLoopStateRepo,
-) -> None:
-    """Seed mc_echo_loop_state from quiz answers (spec §8.3 reseed path).
-
-    Wipes any prior loop rows for the user, then upserts the fresh seeds. This
-    is used when:
-      * a brand-new session is created
-      * an active session is overwritten by different answers
-    Same-answers reuse skips this entirely.
-    """
-    seeding_cfg = load_quiz_to_loop_seeding()
-    seeds = seed_loops_from_quiz(answers, seeding_cfg)
-
-    # Wipe prior — fresh seeding overwrites existing loop state per spec §8.3.
-    await repo.delete_for_user(user_id)
-    if not seeds:
-        return
-    now_iso = session_lifecycle.iso(session_lifecycle.now_utc())
-    states = [
-        s.to_loop_state(user_id=user_id, last_seen_iso=now_iso, updated_at_iso=now_iso)
-        for s in seeds
-    ]
-    await repo.upsert_many(states)
-
-
 def _build_tied_payloads(
     tied_tags: List[str],
     scores: Dict[str, int],
@@ -242,14 +211,14 @@ def _build_tied_payloads(
     "/reflection/quiz",
     response_model=Dict[str, Any],
     status_code=200,
-    summary="Score the Reflection Quiz, assign motif, seed loop state",
+    summary="Score the Reflection Quiz and assign a motif",
     description=(
         "Handoff V1.1 §8. Same answers within an active session reuse it; "
-        "different answers or an expired session start a new 24h session. Sets initial loop state via the seeder "
-        "(spec §8.3). Idempotency: clients MAY send an ``Idempotency-Key`` "
-        "header so a retried submission returns the original response verbatim "
-        "without re-seeding loop state (dedup on top of the same-answers reuse "
-        "rules below)."
+        "different answers or an expired session start a new 24h session. The "
+        "quiz never changes patterns (handoff V1.1 §8). Idempotency: clients "
+        "MAY send an ``Idempotency-Key`` header so a retried submission returns "
+        "the original response verbatim (dedup on top of the same-answers "
+        "reuse rules below)."
     ),
 )
 async def submit_quiz(
@@ -258,27 +227,26 @@ async def submit_quiz(
     current_user: Dict[str, Any] = Depends(get_current_user),
     x_user_timezone: Optional[str] = Header(default=None, alias="X-User-Timezone"),
     sessions: ReflectionSessionRepo = Depends(get_reflection_session_repo),
-    loop_states: EchoLoopStateRepo = Depends(get_echo_loop_state_repo),
     idempotency: IdempotencyService = Depends(get_idempotency),
 ):
-    """Score quiz, resolve motif, seed/refresh loop state.
+    """Score quiz and resolve the motif. Patterns are not touched.
 
     Session rules (handoff V1.1 §8):
-      * No active session → new session, 24h window (full seed).
-      * Active session + same answers + same motif → reuse (no reseed).
-      * Active session + different answers → new session, new 24h window
-        (full reseed). The previous row is left as it was.
+      * No active session → new session, 24h window.
+      * Active session + same answers + same motif → reuse.
+      * Active session + different answers → new session, new 24h window.
+        The previous row is left as it was.
 
     Idempotency: when the client sends an ``Idempotency-Key`` header, the first
     submission's response is cached under ``(user_id, submit_quiz, key)``. A
-    retry with the same key replays that response before any scoring/seeding
+    retry with the same key replays that response before any scoring
     runs, deduping identical same-session submissions on top of the reuse rules.
     """
     user_id = current_user.get("id") or current_user.get("sub")
     if not user_id:
         raise InvalidQuizAnswer("authenticated user has no id/sub claim")
 
-    # Idempotency guard — replay cached response before scoring/seeding.
+    # Idempotency guard — replay cached response before scoring.
     dedup_key = extract_client_key(request)
     if dedup_key:
         cached = await idempotency.get_cached(
@@ -297,7 +265,7 @@ async def submit_quiz(
         explanation: List[str],
     ) -> Dict[str, Any]:
         """Build the envelope and, when a dedup key was supplied, cache it so a
-        retry replays this exact response without re-seeding loop state."""
+        retry replays this exact response."""
         body = _quiz_response(data, tied_tags, scores, explanation)
         if dedup_key:
             await idempotency.cache(
@@ -365,7 +333,6 @@ async def submit_quiz(
         ttl=ttl,
     )
     await sessions.put(session)
-    await _seed_loops_for_session(user_id, answers_dict, loop_states)
 
     data = _quiz_data(
         session,

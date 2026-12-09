@@ -27,9 +27,6 @@ from src.app.api.echo_v1_routes import (
 
 # Each route module declares its own dependency factory; override them all.
 from src.app.api.reflection_routes import (
-    get_echo_loop_state_repo as get_echo_loop_state_repo_reflection,
-)
-from src.app.api.reflection_routes import (
     get_reflection_session_repo as get_reflection_session_repo_reflection,
 )
 from src.app.core.security import get_current_user
@@ -102,9 +99,6 @@ def client(repos) -> Iterator[TestClient]:
         "sessions"
     ]
     app.dependency_overrides[get_echo_loop_state_repo] = lambda: repos["loop_states"]
-    app.dependency_overrides[get_echo_loop_state_repo_reflection] = lambda: repos[
-        "loop_states"
-    ]
     app.dependency_overrides[get_practice_completion_repo] = lambda: repos[
         "completions"
     ]
@@ -119,7 +113,6 @@ def client(repos) -> Iterator[TestClient]:
             get_reflection_session_repo,
             get_reflection_session_repo_reflection,
             get_echo_loop_state_repo,
-            get_echo_loop_state_repo_reflection,
             get_practice_completion_repo,
             get_user_personalization_repo,
             get_telemetry_emitter,
@@ -128,7 +121,7 @@ def client(repos) -> Iterator[TestClient]:
 
 
 def _seed_session(repos, **overrides) -> ReflectionSession:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id="test-user-123",
         motif_id="spiral",
         motif_name="Spiral",
@@ -152,7 +145,7 @@ def _seed_session(repos, **overrides) -> ReflectionSession:
 
 
 def _seed_loop(repos, **overrides) -> EchoLoopState:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id="test-user-123",
         loop_id="pressure",
         tone_state="rising",

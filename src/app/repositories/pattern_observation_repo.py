@@ -13,8 +13,9 @@ Storage rules enforced here:
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
@@ -37,6 +38,15 @@ logger = logging.getLogger(__name__)
 
 _TABLE_KEY = "DYNAMODB_PATTERN_OBSERVATIONS_TABLE"
 _TABLE_LOCAL_DEFAULT = "mc_pattern_observations-development"
+_LOOKBACK_PAGE = 25
+
+
+@dataclass(frozen=True)
+class EvidenceWindow:
+    """Current observations and source markers with observed_at ≥ since."""
+
+    observations: Tuple[ObservationRecord, ...]
+    sources: Tuple[SourceRecord, ...]
 
 
 def _version_of(sk: str) -> Optional[int]:
@@ -175,14 +185,60 @@ class PatternObservationRepo(_RepoBase):
         self, user_id: str, since: datetime
     ) -> List[ObservationRecord]:
         """Current observations with observed_at ≥ since, oldest first."""
+        return list((await self.load_window(user_id, since)).observations)
+
+    async def load_window(self, user_id: str, since: datetime) -> EvidenceWindow:
+        """Observations and source markers with observed_at ≥ since, one query."""
         rows = await self._query(
             Key("user_id").eq(user_id) & Key("sk").gte(format_ts(since))
         )
-        return [
-            ObservationRecord.from_item(r)
-            for r in rows
-            if r.get("kind") == "observation"
-        ]
+        return EvidenceWindow(
+            observations=tuple(
+                ObservationRecord.from_item(r)
+                for r in rows
+                if r.get("kind") == "observation"
+            ),
+            sources=tuple(
+                SourceRecord.from_item(r) for r in rows if r.get("kind") == "source"
+            ),
+        )
+
+    async def latest_observation_before(
+        self, user_id: str, before: datetime, min_confidence: float
+    ) -> Optional[ObservationRecord]:
+        """Newest observation older than ``before`` with enough confidence.
+
+        Used only to tell "stale" from "no evidence" once everything has aged
+        out of the scoring window. Pages newest-first and stops at the first
+        match, so it reads a handful of rows rather than the user's history.
+        """
+        kwargs: Dict[str, Any] = {
+            "KeyConditionExpression": Key("user_id").eq(user_id)
+            & Key("sk").lt(format_ts(before)),
+            "ScanIndexForward": False,
+            "Limit": _LOOKBACK_PAGE,
+        }
+        try:
+            async with self.session.resource(
+                "dynamodb", **self._get_dynamodb_kwargs()
+            ) as ddb:
+                table = await ddb.Table(self.table_name)
+                while True:
+                    response = await table.query(**kwargs)
+                    for raw in response.get("Items") or []:
+                        row = from_ddb(raw)
+                        if row.get("kind") != "observation":
+                            continue
+                        rec = ObservationRecord.from_item(row)
+                        if rec.confidence >= min_confidence:
+                            return rec
+                    last = response.get("LastEvaluatedKey")
+                    if not last:
+                        return None
+                    kwargs["ExclusiveStartKey"] = last
+        except ClientError as exc:
+            logger.error("DDB query error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to query pattern observations") from exc
 
     async def delete_source(
         self, user_id: str, observed_at: datetime, source_id: str

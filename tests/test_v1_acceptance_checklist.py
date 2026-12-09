@@ -13,7 +13,6 @@ import asyncio
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -39,9 +38,6 @@ from src.app.api.practice_routes import (
 from src.app.api.practice_routes import get_telemetry_emitter as get_telemetry_practice
 from src.app.api.practice_routes import (
     get_user_personalization_repo as get_prefs_practice,
-)
-from src.app.api.reflection_routes import (
-    get_echo_loop_state_repo as get_loops_reflection,
 )
 from src.app.api.reflection_routes import (
     get_reflection_session_repo as get_sessions_reflection,
@@ -129,7 +125,7 @@ def emitter() -> _SpyEmitter:
 
 @pytest.fixture
 def client(repos, emitter) -> Iterator[TestClient]:
-    overrides = {
+    overrides: Dict[Any, Any] = {
         get_current_user: _fake_user,
         # echo_v1_routes
         get_reflection_session_repo: lambda: repos["sessions"],
@@ -139,7 +135,6 @@ def client(repos, emitter) -> Iterator[TestClient]:
         get_telemetry_emitter: lambda: emitter,
         # reflection_routes
         get_sessions_reflection: lambda: repos["sessions"],
-        get_loops_reflection: lambda: repos["loop_states"],
         # practice_routes
         get_sessions_practice: lambda: repos["sessions"],
         get_loops_practice: lambda: repos["loop_states"],
@@ -168,7 +163,7 @@ def client(repos, emitter) -> Iterator[TestClient]:
 
 
 def _put_session(repos, **overrides) -> ReflectionSession:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id=USER_ID,
         motif_id="spiral",
         motif_name="Spiral",
@@ -192,7 +187,7 @@ def _put_session(repos, **overrides) -> ReflectionSession:
 
 
 def _put_loop(repos, **overrides) -> EchoLoopState:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id=USER_ID,
         loop_id="pressure",
         tone_state="rising",
@@ -313,67 +308,30 @@ def test_acc_03_room_shell_ambience_fe_only():
 
 
 # ============================================================
-# §17 #4 — Snapshot returns only V1 supported loops
+# §17 #4 — superseded by rr-1.1 GET /echo/snapshot
 # ============================================================
-
-
-def test_acc_04_snapshot_supported_loops_only(client, repos):
-    _put_session(repos)
-    _put_loop(repos, loop_id="pressure")
-    # Insert a forward-compat row that the snapshot must filter out.
-    asyncio.run(
-        repos["loop_states"].upsert(
-            EchoLoopState(
-                user_id=USER_ID,
-                loop_id="clarity",  # not in V1 set
-                tone_state="rising",
-                intensity_score=0.7,
-                intensity_label="High",
-                last_seen="2026-05-03T20:10:00Z",
-            )
-        )
-    )
-    response = client.get("/api/echo/snapshot")
-    assert response.status_code == 200
-    loop_ids = {l["loop_id"] for l in response.json()["data"]["loops"]}
-    assert loop_ids == {"pressure"}
+# The V1 snapshot (loop_id / tone_state from quiz-seeded loop state) was
+# replaced by the rr-1.1 contract (handoff V1.1 §7). Covered by
+# tests/test_echo_snapshot_routes.py (every contract fixture replayed through
+# the route, empty/stale/ranking/six-family cases, telemetry).
 
 
 # ============================================================
-# §17 #5 — Echo Signature shows tone state on every card
+# §17 #5 — superseded by rr-1.1 GET /echo/snapshot
 # ============================================================
-
-
-def test_acc_05_every_loop_has_tone_state(client, repos):
-    _put_session(repos)
-    _put_loop(repos, loop_id="pressure", tone_state="rising")
-    _put_loop(repos, loop_id="grief", tone_state="softening", intensity_score=0.5)
-    _put_loop(repos, loop_id="agency", tone_state="steady", intensity_score=0.65)
-
-    response = client.get("/api/echo/snapshot")
-    loops = response.json()["data"]["loops"]
-    assert len(loops) == 3
-    for loop in loops:
-        assert loop.get("tone_state") in {"rising", "steady", "softening"}
+# The V1 snapshot (loop_id / tone_state from quiz-seeded loop state) was
+# replaced by the rr-1.1 contract (handoff V1.1 §7). Covered by
+# tests/test_echo_snapshot_routes.py (every contract fixture replayed through
+# the route, empty/stale/ranking/six-family cases, telemetry).
 
 
 # ============================================================
-# §17 #6 — Echo Signature card front uses snapshot+tone library only
+# §17 #6 — superseded by rr-1.1 GET /echo/snapshot
 # ============================================================
-
-
-def test_acc_06_signature_inputs_only(client, repos):
-    """The snapshot endpoint must not invoke the recommender. We patch the
-    recommender at its public entry point and assert it's never called."""
-    _put_session(repos)
-    _put_loop(repos)
-
-    with patch(
-        "src.app.api.echo_v1_routes.recommend",
-        side_effect=AssertionError("snapshot endpoint must not call recommend()"),
-    ):
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 200
+# The V1 snapshot (loop_id / tone_state from quiz-seeded loop state) was
+# replaced by the rr-1.1 contract (handoff V1.1 §7). Covered by
+# tests/test_echo_snapshot_routes.py (every contract fixture replayed through
+# the route, empty/stale/ranking/six-family cases, telemetry).
 
 
 # ============================================================
@@ -402,71 +360,21 @@ def test_acc_07_shared_engine(client, repos):
 
 
 # ============================================================
-# §17 #8 — Echo Map renders 6 loops with required fields
+# §17 #8 — superseded by rr-1.1 GET /echo/snapshot
 # ============================================================
-
-
-def test_acc_08_map_data_contract(client, repos):
-    """When all 6 V1 loops are active, the snapshot returns each with the
-    fields the Echo Map needs (loop_id, tone_state, intensity_label, icon,
-    reflection_line, last_seen)."""
-    _put_session(repos)
-    for i, loop_id in enumerate(
-        ["pressure", "overwhelm", "grief", "self_silencing", "agency", "transition"]
-    ):
-        _put_loop(
-            repos,
-            loop_id=loop_id,
-            tone_state="rising",
-            intensity_score=0.65 + i * 0.02,
-        )
-
-    response = client.get("/api/echo/snapshot")
-    loops = response.json()["data"]["loops"]
-    assert {l["loop_id"] for l in loops} == {
-        "pressure",
-        "overwhelm",
-        "grief",
-        "self_silencing",
-        "agency",
-        "transition",
-    }
-    required = {
-        "loop_id",
-        "tone_state",
-        "intensity_label",
-        "icon",
-        "reflection_line",
-        "last_seen",
-    }
-    for loop in loops:
-        for field in required:
-            assert (
-                field in loop and loop[field] is not None
-            ), f"missing/empty {field} on {loop}"
+# The V1 snapshot (loop_id / tone_state from quiz-seeded loop state) was
+# replaced by the rr-1.1 contract (handoff V1.1 §7). Covered by
+# tests/test_echo_snapshot_routes.py (every contract fixture replayed through
+# the route, empty/stale/ranking/six-family cases, telemetry).
 
 
 # ============================================================
-# §17 #9 — Mirror Moment buttons fully dynamic from top-3
+# §17 #9 — superseded by rr-1.1 GET /echo/snapshot
 # ============================================================
-
-
-def test_acc_09_top3(client, repos):
-    """The snapshot exposes loops sorted desc by intensity. The first three
-    entries are the top-3 the FE will render as Mirror Moment buttons."""
-    _put_session(repos)
-    _put_loop(repos, loop_id="pressure", intensity_score=0.85)
-    _put_loop(repos, loop_id="overwhelm", intensity_score=0.75)
-    _put_loop(repos, loop_id="grief", intensity_score=0.65, tone_state="softening")
-    _put_loop(repos, loop_id="agency", intensity_score=0.45, tone_state="rising")
-
-    response = client.get("/api/echo/snapshot")
-    loops = response.json()["data"]["loops"]
-    assert len(loops) >= 3
-    top3 = [l["loop_id"] for l in loops[:3]]
-    # All three are in the V1 supported set; no labels are hardcoded — labels
-    # are derived FE-side from (loop_id, tone_state). We only enforce ordering.
-    assert top3 == ["pressure", "overwhelm", "grief"]
+# The V1 snapshot (loop_id / tone_state from quiz-seeded loop state) was
+# replaced by the rr-1.1 contract (handoff V1.1 §7). Covered by
+# tests/test_echo_snapshot_routes.py (every contract fixture replayed through
+# the route, empty/stale/ranking/six-family cases, telemetry).
 
 
 # ============================================================
@@ -504,10 +412,10 @@ def test_acc_11_completion_side_effects(client, repos):
     assert response.status_code == 200
     body = response.json()["data"]
 
-    # The inline snapshot reflects the state delta.
+    # Handoff V1.1 §5: completion + helpful vote never change pattern scores.
     pressure = next(l for l in body["snapshot"]["loops"] if l["loop_id"] == "pressure")
-    assert pressure["intensity_score"] == pytest.approx(0.64, abs=1e-3)
-    assert pressure["tone_state"] == "softening"
+    assert pressure["intensity_score"] == pytest.approx(0.74, abs=1e-3)
+    assert pressure["tone_state"] == "rising"
 
     # Personalization row updated.
     prefs = asyncio.run(repos["prefs"].get_or_default(USER_ID))
@@ -588,19 +496,12 @@ def test_acc_13b_reduced_motion_in_response(client):
 
 
 # ============================================================
-# §17 #14 — Empty / loading / error states for Room, Signature, Map
+# §17 #14 — superseded by rr-1.1 GET /echo/snapshot
 # ============================================================
-
-
-def test_acc_14_empty_state_returns_200_empty_loops(client, repos):
-    """A session with no loop rows yields 200 with loops=[] (the FE renders
-    'All quiet for now')."""
-    _put_session(repos)
-    response = client.get("/api/echo/snapshot")
-    assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["loops"] == []
-    assert data["motif_context"]["motif_id"]  # populated
+# The V1 snapshot (loop_id / tone_state from quiz-seeded loop state) was
+# replaced by the rr-1.1 contract (handoff V1.1 §7). Covered by
+# tests/test_echo_snapshot_routes.py (every contract fixture replayed through
+# the route, empty/stale/ranking/six-family cases, telemetry).
 
 
 # ============================================================
@@ -612,8 +513,8 @@ def test_acc_15_telemetry_no_pii(client, repos, emitter):
     session = _put_session(repos)
     _put_loop(repos, loop_id="pressure", intensity_score=0.74)
 
-    # Trigger several events.
-    client.get("/api/echo/snapshot")  # echo_signature_view
+    # Trigger several events. (echo_signature_view from the rr-1.1 snapshot
+    # route is asserted PII-free in tests/test_echo_snapshot_routes.py.)
     client.post(
         "/api/practice/complete",
         json={

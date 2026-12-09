@@ -27,8 +27,8 @@ def _is_dev_environment() -> bool:
     Gated strictly on ENVIRONMENT to avoid auth-bypass risk: previously this
     also honored NODE_ENV/DEBUG, so a stray `DEBUG=true` env var in a
     deployed stack would grant `mock-user-123` to any tokenless request.
-    The rest of the codebase already uses ENVIRONMENT (see logging_config.py,
-    echo_v1_routes.py); this aligns security.py with that convention.
+    The rest of the codebase already uses ENVIRONMENT (see logging_config.py);
+    this aligns security.py with that convention.
 
     Never true inside a deployed Lambda, whatever ENVIRONMENT says: the
     runtime always sets AWS_LAMBDA_FUNCTION_NAME, and staging and production

@@ -1,4 +1,9 @@
-"""Integration tests for GET /echo/snapshot + POST /dev/echo/loop-state."""
+"""Integration tests for the legacy V1 recommend-practice route.
+
+The dev loop-state seeder (POST /dev/echo/loop-state) was removed.
+
+GET /echo/snapshot (rr-1.1) is covered by tests/test_echo_snapshot_routes.py.
+"""
 
 from __future__ import annotations
 
@@ -112,7 +117,7 @@ def client(repos: Dict[str, Any], emitter: _SpyEmitter) -> Iterator[TestClient]:
 
 
 def _seed_session(repos, **overrides) -> ReflectionSession:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id="test-user-123",
         motif_id="spiral",
         motif_name="Spiral",
@@ -136,7 +141,7 @@ def _seed_session(repos, **overrides) -> ReflectionSession:
 
 
 def _seed_loop(repos, **overrides) -> EchoLoopState:
-    base = dict(
+    base: Dict[str, Any] = dict(
         user_id="test-user-123",
         loop_id="pressure",
         tone_state="rising",
@@ -151,153 +156,20 @@ def _seed_loop(repos, **overrides) -> EchoLoopState:
 
 
 # ============================================================
-# GET /echo/snapshot
+# POST /dev/echo/loop-state — removed (V1.1 loop data comes only from chat)
 # ============================================================
 
 
-class TestSnapshotEndpoint:
-    def test_returns_200_with_loops_sorted(self, client: TestClient, repos):
-        _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-        _seed_loop(repos, loop_id="grief", intensity_score=0.58, tone_state="softening")
+class TestDevSeedEndpointRemoved:
+    """The seeder's gate read ENVIRONMENT, which serverless.yml never sets,
+    so it was live in production. Loop data now comes only from the user's
+    own chat, so the route is gone in every environment."""
 
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["success"] is True
-        data = body["data"]
-        assert data["motif_context"]["motif_id"] == "spiral"
-        assert data["motif_context"]["room_skin"] == "Spiral Room"
-        loop_ids = [l["loop_id"] for l in data["loops"]]
-        assert loop_ids == ["pressure", "grief"]
-        assert data["loops"][0]["icon"] == "🔺"
-        assert "reflection_line" in data["loops"][0]
-
-    def test_empty_state_returns_200_with_no_loops(self, client: TestClient, repos):
-        _seed_session(repos)
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 200
-        data = response.json()["data"]
-        assert data["loops"] == []
-        assert data["motif_context"]["motif_id"] == "spiral"
-
-    def test_invalid_session_id_returns_404(self, client: TestClient, repos):
-        _seed_session(repos)
-        response = client.get(
-            "/api/echo/snapshot", params={"session_id": "does-not-exist"}
-        )
-        assert response.status_code == 404
-
-    def test_no_session_returns_404(self, client: TestClient):
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 404
-
-    def test_unsupported_loop_id_filtered_out(self, client: TestClient, repos):
-        _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure")
-        # Manually insert a forward-compat row.
-        asyncio.run(
-            repos["loop_states"].upsert(
-                EchoLoopState(
-                    user_id="test-user-123",
-                    loop_id="clarity",
-                    tone_state="rising",
-                    intensity_score=0.7,
-                    intensity_label="High",
-                )
-            )
-        )
-        response = client.get("/api/echo/snapshot")
-        assert response.status_code == 200
-        loop_ids = [l["loop_id"] for l in response.json()["data"]["loops"]]
-        assert loop_ids == ["pressure"]
-
-    def test_emits_echo_signature_view_event(self, client: TestClient, repos, emitter):
-        _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-        _seed_loop(repos, loop_id="grief", intensity_score=0.58, tone_state="softening")
-
-        client.get("/api/echo/snapshot")
-
-        view_events = [e for e in emitter.events if e["event"] == "echo_signature_view"]
-        assert len(view_events) == 1
-        assert view_events[0]["loops_count"] == 2
-        assert view_events[0]["motif_id"] == "spiral"
-
-
-# ============================================================
-# POST /dev/echo/loop-state
-# ============================================================
-
-
-class TestDevSeedEndpoint:
-    def test_seeds_loop_state_for_user(self, client: TestClient, repos):
-        _seed_session(repos)
-        payload = {
-            "loops": [
-                {
-                    "loop_id": "pressure",
-                    "tone_state": "rising",
-                    "intensity_score": 0.7,
-                },
-                {
-                    "loop_id": "grief",
-                    "tone_state": "softening",
-                    "intensity_score": 0.5,
-                },
-            ]
-        }
-        response = client.post("/api/dev/echo/loop-state", json=payload)
-        assert response.status_code == 200
-        assert response.json()["data"]["seeded"] == 2
-
-        loops = asyncio.run(repos["loop_states"].query_by_user("test-user-123"))
-        assert {l.loop_id for l in loops} == {"pressure", "grief"}
-
-    def test_seed_replaces_existing_rows(self, client: TestClient, repos):
-        _seed_session(repos)
-        _seed_loop(repos, loop_id="pressure")
-        _seed_loop(repos, loop_id="agency")
-
-        # Seed only "overwhelm" — pressure + agency should be wiped.
-        response = client.post(
-            "/api/dev/echo/loop-state",
-            json={
-                "loops": [
-                    {
-                        "loop_id": "overwhelm",
-                        "tone_state": "rising",
-                        "intensity_score": 0.8,
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 200
-        loops = asyncio.run(repos["loop_states"].query_by_user("test-user-123"))
-        assert [l.loop_id for l in loops] == ["overwhelm"]
-
-    def test_unsupported_loop_id_returns_400(self, client: TestClient, repos):
-        _seed_session(repos)
-        response = client.post(
-            "/api/dev/echo/loop-state",
-            json={
-                "loops": [
-                    # 'clarity' isn't a V1 loop. Pydantic Literal in the model
-                    # rejects it before our handler — yields 422.
-                    {
-                        "loop_id": "clarity",
-                        "tone_state": "rising",
-                        "intensity_score": 0.7,
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 422
-
-    def test_returns_404_in_production(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("environment", ["development", "test", "production"])
+    def test_route_is_not_served(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, environment: str
     ):
-        monkeypatch.setenv("ENVIRONMENT", "production")
+        monkeypatch.setenv("ENVIRONMENT", environment)
         response = client.post(
             "/api/dev/echo/loop-state",
             json={
@@ -311,6 +183,10 @@ class TestDevSeedEndpoint:
             },
         )
         assert response.status_code == 404
+
+    def test_no_dev_route_is_registered(self):
+        paths = {getattr(r, "path", "") for r in app.routes}
+        assert not [p for p in paths if p.startswith("/api/dev/")]
 
 
 # ============================================================

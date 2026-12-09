@@ -123,6 +123,26 @@ def _table_definitions() -> List[Dict[str, Any]]:
         },
         {
             "TableName": os.getenv(
+                "DYNAMODB_PATTERN_SNAPSHOTS_TABLE",
+                f"mc_pattern_snapshots-{ENV}",
+            ),
+            "KeySchema": [
+                {"AttributeName": "user_id", "KeyType": "HASH"},
+                {"AttributeName": "sk", "KeyType": "RANGE"},
+            ],
+            "AttributeDefinitions": [
+                {"AttributeName": "user_id", "AttributeType": "S"},
+                {"AttributeName": "sk", "AttributeType": "S"},
+            ],
+            "BillingMode": "PAY_PER_REQUEST",
+            "Tags": [
+                {"Key": "Service", "Value": "ReflectionRoom"},
+                {"Key": "Component", "Value": "PatternSnapshots"},
+                {"Key": "Environment", "Value": ENV},
+            ],
+        },
+        {
+            "TableName": os.getenv(
                 "DYNAMODB_PRACTICE_COMPLETIONS_TABLE",
                 f"mc_practice_completions-{ENV}",
             ),
