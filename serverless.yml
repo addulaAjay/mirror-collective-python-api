@@ -219,6 +219,7 @@ provider:
               - '/'
               - - Fn::GetAtt: [ PracticeCompletionsTable, Arn ]
                 - 'index/*'
+            - Fn::GetAtt: [ PracticeRecordsTable, Arn ]
             - Fn::GetAtt: [ UserPersonalizationTable, Arn ]
             # MirrorGPT Memory — Life Anchors (Phase 2)
             - Fn::GetAtt: [ LifeAnchorsTable, Arn ]
@@ -1289,6 +1290,32 @@ resources:
             Projection:
               ProjectionType: ALL
 
+    # mc_practice_records (Reflection Room V1.1, handoff §11–§13).
+    # PK=user_id, SK="rec#<recommendation_id>" (TTL) or "cmp#<completion_id>".
+    # Ids derive from the client idempotency key; ids/versions/votes only.
+    PracticeRecordsTable:
+      Type: AWS::DynamoDB::Table
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
+      Properties:
+        TableName: ${self:custom.names.DYNAMODB_PRACTICE_RECORDS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        AttributeDefinitions:
+          - AttributeName: user_id
+            AttributeType: S
+          - AttributeName: sk
+            AttributeType: S
+        KeySchema:
+          - AttributeName: user_id
+            KeyType: HASH
+          - AttributeName: sk
+            KeyType: RANGE
+        TimeToLiveSpecification:
+          AttributeName: ttl
+          Enabled: true
+
     # mc_user_personalization: per-user prefs/flags/recent_use/helpfulness.
     UserPersonalizationTable:
       Type: AWS::DynamoDB::Table
@@ -1660,6 +1687,8 @@ custom:
     DYNAMODB_PATTERN_OBSERVATIONS_TABLE: ${self:service}-pattern-observations-${self:provider.stage}
     DYNAMODB_PATTERN_SNAPSHOTS_TABLE: ${self:service}-pattern-snapshots-${self:provider.stage}
     DYNAMODB_PRACTICE_COMPLETIONS_TABLE: ${self:service}-practice-completions-${self:provider.stage}
+    # rr-1.1 practice recommendations + completions (handoff §11–§13)
+    DYNAMODB_PRACTICE_RECORDS_TABLE: ${self:service}-practice-records-${self:provider.stage}
     DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
     DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}
   pythonRequirements:

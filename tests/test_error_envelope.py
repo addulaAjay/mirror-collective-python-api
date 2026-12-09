@@ -10,9 +10,7 @@ and asserts the central error handler produces:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator
-from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,7 +30,6 @@ from src.app.api.reflection_routes import (
 from src.app.core.security import get_current_user
 from src.app.handler import app
 from src.app.models.echo_loop_state import EchoLoopState
-from src.app.models.practice_completion import PracticeCompletion
 from src.app.models.reflection_session import ReflectionSession
 from src.app.repositories.echo_loop_state_repo import EchoLoopStateRepo
 from src.app.repositories.practice_completion_repo import PracticeCompletionRepo
@@ -41,8 +38,6 @@ from src.app.repositories.reflection_session_repo import (
     ReflectionSessionRepo,
 )
 from src.app.repositories.user_personalization_repo import UserPersonalizationRepo
-from src.app.services.practice import settings_loader
-from src.app.services.reflection import _config_io
 from tests._fakes.fake_dynamodb import FakeAioSession, FakeTable
 
 SESSIONS = "mc_reflection_sessions-test"
@@ -182,19 +177,11 @@ def test_invalid_quiz_answer_returns_422_pydantic(client):
 
 
 # ============================================================
-# 400 LOOP_NOT_SUPPORTED — also fronted by Pydantic Literal in routes;
-# the recommender raises this server-side if hit through other paths.
+# V1 recommend-practice codes (LOOP_NOT_SUPPORTED, NO_ACTIVE_LOOPS,
+# NO_RULE_MATCHED, ALL_CANDIDATES_FILTERED, FALLBACK_ON_COOLDOWN) are gone with
+# the V1 route. rr-1.1 practice errors ({error, message, next_eligible_at}) are
+# covered by tests/test_practice_routes.py.
 # ============================================================
-
-
-def test_loop_not_supported_returns_422(client, repos):
-    session = _seed_session(repos)
-    _seed_loop(repos)
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id, "selected_loop": "clarity"},
-    )
-    assert response.status_code == 422
 
 
 # ============================================================
@@ -230,166 +217,6 @@ def test_override_not_allowed_returns_403(client, repos):
     )
     assert response.status_code == 403
     assert response.json()["errorCode"] == "OVERRIDE_NOT_ALLOWED"
-
-
-# ============================================================
-# 404 NO_ACTIVE_LOOPS
-# ============================================================
-
-
-def test_no_active_loops_returns_404(client, repos):
-    session = _seed_session(repos)
-    _seed_loop(
-        repos,
-        loop_id="pressure",
-        intensity_score=0.3,
-        tone_state="rising",
-        recently_changed=False,
-    )
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id},
-    )
-    assert response.status_code == 404
-    assert response.json()["errorCode"] == "NO_ACTIVE_LOOPS"
-
-
-# ============================================================
-# 404 NO_RULE_MATCHED — only when fallback_enabled=False
-# ============================================================
-
-
-def test_no_rule_matched_returns_404_when_fallback_disabled(
-    client, repos, monkeypatch: pytest.MonkeyPatch
-):
-    # Patch the settings loader to flip fallback_enabled off.
-    from src.app.services.practice.settings_loader import (
-        MicroPracticeDefaults,
-        MicroPracticeSettings,
-    )
-
-    disabled = MicroPracticeSettings(
-        version=1,
-        defaults=MicroPracticeDefaults(
-            cooldown_hours_default=12,
-            cooldown_hours_grief=24,
-            fallback_enabled=False,
-        ),
-    )
-    monkeypatch.setattr(
-        "src.app.services.practice.recommender.load_micro_practice_settings",
-        lambda: disabled,
-    )
-
-    session = _seed_session(repos)
-    _seed_loop(repos, loop_id="grief", intensity_score=0.80, tone_state="rising")
-
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id, "selected_loop": "grief"},
-    )
-    assert response.status_code == 404
-    assert response.json()["errorCode"] == "NO_RULE_MATCHED"
-
-
-# ============================================================
-# 409 ALL_CANDIDATES_FILTERED — only when fallback_enabled=False
-# ============================================================
-
-
-def test_all_candidates_filtered_returns_409_with_retry_after(
-    client, repos, monkeypatch: pytest.MonkeyPatch
-):
-    from src.app.services.practice.settings_loader import (
-        MicroPracticeDefaults,
-        MicroPracticeSettings,
-    )
-
-    disabled = MicroPracticeSettings(
-        version=1,
-        defaults=MicroPracticeDefaults(
-            cooldown_hours_default=12,
-            cooldown_hours_grief=24,
-            fallback_enabled=False,
-        ),
-    )
-    monkeypatch.setattr(
-        "src.app.services.practice.recommender.load_micro_practice_settings",
-        lambda: disabled,
-    )
-
-    session = _seed_session(repos)
-    _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-
-    # Mark every pressure_loop_v1 candidate as recently completed.
-    recent = (
-        (datetime.now(timezone.utc) - timedelta(hours=1))
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-    for pid in ("breath_4_6", "reappraisal_alt_intent", "one_percent_first_sentence"):
-        asyncio.run(
-            repos["completions"].put(
-                PracticeCompletion(
-                    user_id="test-user-123",
-                    session_id=session.session_id,
-                    loop_id="pressure",
-                    tone_state="rising",
-                    practice_id=pid,
-                    rule_id="pressure_loop_v1",
-                    completed_at=recent,
-                )
-            )
-        )
-
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id},
-    )
-    assert response.status_code == 409
-    assert response.json()["errorCode"] == "ALL_CANDIDATES_FILTERED"
-    assert response.headers.get("Retry-After")
-    assert int(response.headers["Retry-After"]) > 0
-
-
-# ============================================================
-# 409 FALLBACK_ON_COOLDOWN — fallback fired but breath_4_6 on cooldown
-# ============================================================
-
-
-def test_fallback_on_cooldown_returns_409_with_retry_after(client, repos):
-    session = _seed_session(repos)
-    _seed_loop(repos, loop_id="pressure", intensity_score=0.74)
-
-    # All pressure candidates AND fallback's breath_4_6 are recently completed.
-    recent = (
-        (datetime.now(timezone.utc) - timedelta(hours=1))
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-    for pid in ("breath_4_6", "reappraisal_alt_intent", "one_percent_first_sentence"):
-        asyncio.run(
-            repos["completions"].put(
-                PracticeCompletion(
-                    user_id="test-user-123",
-                    session_id=session.session_id,
-                    loop_id="pressure",
-                    tone_state="rising",
-                    practice_id=pid,
-                    rule_id="pressure_loop_v1",
-                    completed_at=recent,
-                )
-            )
-        )
-
-    response = client.post(
-        "/api/echo/recommend-practice",
-        json={"session_id": session.session_id},
-    )
-    assert response.status_code == 409
-    assert response.json()["errorCode"] == "FALLBACK_ON_COOLDOWN"
-    assert response.headers.get("Retry-After")
-    assert int(response.headers["Retry-After"]) > 0
 
 
 # ============================================================

@@ -1,0 +1,167 @@
+# Reflection Room V1.1 — practice eligibility, ranking and catalog
+# (handoff §11 complete matrix, §12 exact instructions).
+#
+# Replaces the V1 strength/tag/narrative-stage gates for rr-1.1. There is no
+# global 0.60 filter and no cross-family fallback: if a family's pool has
+# nothing eligible the answer is no_eligible_practice.
+version: rr-1.1
+
+# Pools: candidate ids in tie-break order (§11).
+pools:
+  P:  [breath_4_6, reappraisal_alt_intent, one_percent_first_sentence]
+  O:  [breath_box_4, name_and_need, boundary_prompt]
+  G1: [heart_hand_breath, reappraisal_self_compassion]
+  G2: [heart_hand_breath, name_what_softened, gratitude_molecule]
+  S:  [speak_truth_sentence, reappraisal_self_compassion]
+  A1: [key_door_list, one_percent_first_call, posture_reset]
+  A2: [key_door_list, reappraisal_self_compassion, posture_reset]
+  T:  [step_across_bridge, clarity_two_options, timebox_10min]
+
+# Family × trend → pool. building_history is the first-observed column
+# (trend_state null, trend_status insufficient_history). Cooldown is per family,
+# from the family's last accepted completion.
+families:
+  pressure:       { rising: P,  steady: P,  softening: P,  building_history: P,  cooldown_hours: 12 }
+  overwhelm:      { rising: O,  steady: O,  softening: O,  building_history: O,  cooldown_hours: 12 }
+  grief:          { rising: G1, steady: G1, softening: G2, building_history: G1, cooldown_hours: 24 }
+  self_silencing: { rising: S,  steady: S,  softening: S,  building_history: S,  cooldown_hours: 12 }
+  agency:         { rising: A1, steady: A1, softening: A2, building_history: A2, cooldown_hours: 12 }
+  transition:     { rising: T,  steady: T,  softening: T,  building_history: T,  cooldown_hours: 18 }
+
+# §11 "*": rising/steady agency whose current accepted observation carries
+# agency_low uses this pool instead. The tag name comes from
+# scoring.rr-1.1.yaml (agency_low_tag).
+agency_low_pool: A2
+
+ranking:
+  # ± vote_weight × 2^(−age_days / vote_half_life_days); null votes count 0.
+  # Age is measured from the completion's completed_at.
+  vote_weight: 2.0
+  vote_half_life_days: 21
+  # Subtract once if the practice was completed in the preceding window.
+  recent_use_penalty: 1.0
+  recent_use_days: 7
+  # New V1 default: disabled. The source coefficient (+0.5) is kept for a
+  # future release with defined matching metadata; do not infer a time
+  # preference from absent history.
+  time_of_day_enabled: false
+  time_of_day_weight: 0.5
+
+# Recommendation records expire after this many days (a completion must
+# reference a live recommendation). One day covers an opened practice; it is
+# kept short because cooldown is checked at recommend time only, so several
+# recommendations obtained before any completion stay completable (§13
+# preserves an opened recommendation through completion) until they expire.
+recommendation_ttl_days: 1
+
+# Cooldown and ranking read only completions from the last history_days.
+# 180 days: a vote's decayed weight is 2^(-180/21) < 0.01 there. Must cover
+# the longest cooldown and recent_use_days (checked at load).
+history_days: 180
+
+# §12 exact instructions. `breath: true` marks the practices no_breathwork
+# excludes (their instructions explicitly use breath). `type` is matched
+# against the user's disallow_types. duration_sec is a catalog estimate.
+catalog:
+  breath_4_6:
+    title: "Try a 2-min reset"
+    type: breath
+    breath: true
+    duration_sec: 90
+    steps: ["Inhale for 4", "Exhale for 6", "Repeat three times"]
+  reappraisal_alt_intent:
+    title: "What else might be true?"
+    type: cognitive
+    breath: false
+    duration_sec: 60
+    steps: ["Name the story you’re telling", "Write one kinder, possible truth"]
+  one_percent_first_sentence:
+    title: "Start with 1%"
+    type: action
+    breath: false
+    duration_sec: 60
+    steps: ["Write the first sentence", "Let momentum, not pressure, carry you"]
+  breath_box_4:
+    title: "Steady your pace"
+    type: breath
+    breath: true
+    duration_sec: 60
+    steps: ["Inhale 4 • Hold 4", "Exhale 4 • Hold 4", "Repeat twice"]
+  name_and_need:
+    title: "Name it, then name a need"
+    type: cognitive
+    breath: false
+    duration_sec: 60
+    steps: ["Label the feeling in three words", "Name one thing that would help"]
+  boundary_prompt:
+    title: "Set a tiny boundary"
+    type: cognitive
+    breath: false
+    duration_sec: 75
+    steps: ["Pick one request to decline or delay", "Honor the space you reclaim"]
+  heart_hand_breath:
+    title: "Soften the ache"
+    type: somatic
+    breath: true
+    duration_sec: 60
+    steps: ["Hand to heart", "Inhale 4, exhale 6 ×3", "Whisper: 'I allow myself to soften'"]
+  name_what_softened:
+    title: "Notice what eased"
+    type: reflection
+    breath: false
+    duration_sec: 45
+    steps: ["Write one thing that softened—even 1%"]
+  gratitude_molecule:
+    title: "A small thank-you"
+    type: reflection
+    breath: false
+    duration_sec: 45
+    steps: ["Name one tiny thing you’re grateful for"]
+  speak_truth_sentence:
+    title: "One sentence of truth"
+    type: cognitive
+    breath: false
+    duration_sec: 60
+    steps: ["Write or whisper one true sentence", "Let it exist without apology"]
+  reappraisal_self_compassion:
+    title: "Talk to yourself like a friend"
+    type: cognitive
+    breath: false
+    duration_sec: 60
+    steps: ["Imagine your closest friend in this spot", "Say what you’d tell them"]
+  key_door_list:
+    title: "List the doors you can open"
+    type: cognitive
+    breath: false
+    duration_sec: 60
+    steps: ["List two small actions that expand options"]
+  one_percent_first_call:
+    title: "Make the first call"
+    type: action
+    breath: false
+    duration_sec: 60
+    steps: ["Message one person who can help you move"]
+  posture_reset:
+    title: "Reset your stance"
+    type: somatic
+    breath: true
+    duration_sec: 45
+    steps: ["Unhunch your shoulders", "Ground your feet", "Exhale fully"]
+  step_across_bridge:
+    title: "Take the first step across"
+    type: reflection
+    breath: false
+    duration_sec: 60
+    steps: ["Name the smallest step you can take now"]
+  clarity_two_options:
+    title: "Two good options"
+    type: cognitive
+    breath: false
+    duration_sec: 75
+    steps: ["List two next steps", "Circle the one that feels lighter"]
+  timebox_10min:
+    title: "Timebox it"
+    type: action
+    breath: false
+    duration_sec: 60
+    steps: ["Set a 10-minute timer", "Begin without judgment"]
