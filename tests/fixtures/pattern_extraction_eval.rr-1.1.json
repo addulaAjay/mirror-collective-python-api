@@ -1,0 +1,671 @@
+{
+  "version": "rr-1.1",
+  "review_status": "draft: expectations authored from handoff V1.1 §3-4; awaiting human reviewer sign-off before release",
+  "cases": [
+    {
+      "id": "overwhelm_section6",
+      "category": "positive",
+      "source_text": "Every request feels like one more thing piled on top. I’m overwhelmed, and I’m struggling to work out what to do first today.",
+      "expect": {
+        "required": {
+          "overwhelm": {
+            "min": 3,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Handoff §6 fixture: overwhelm level 3, one family only; difficulty choosing supports the level, not a separate agency observation.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 3, \"confidence\": 0.93, \"evidence_quote\": \"Every request feels like one more thing piled on top. I'm overwhelmed, and I'm struggling to work out what to do first today.\", \"pattern_tags\": [\"overload\", \"competing_demands\"], \"rationale\": \"Multiple demands and current difficulty choosing a next step.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "overwhelm_everything_at_once",
+      "category": "positive",
+      "source_text": "Work, the kids, my dad's appointments, the renovation — it's all landing at once and my brain just shuts down.",
+      "expect": {
+        "required": {
+          "overwhelm": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Competing simultaneous demands with impaired processing.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 3, \"confidence\": 0.9, \"evidence_quote\": \"it's all landing at once and my brain just shuts down\", \"pattern_tags\": [\"overload\", \"competing_demands\"], \"rationale\": \"Several simultaneous demands with impaired processing.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "pressure_perfectionism",
+      "category": "positive",
+      "source_text": "I keep redoing the slides for tomorrow's review because if anything is less than perfect my manager will think I can't handle the job. I can't let myself stop.",
+      "expect": {
+        "required": {
+          "pressure": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Perfectionism and fear of failing expectations.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"pressure\", \"raw_level\": 3, \"confidence\": 0.88, \"evidence_quote\": \"if anything is less than perfect my manager will think I can't handle the job. I can't let myself stop\", \"pattern_tags\": [\"perfectionism\", \"fear_of_failing\"], \"rationale\": \"Perfectionism driven by fear of failing expectations, shaping current actions.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "grief_father",
+      "category": "positive",
+      "source_text": "It's been three weeks since Dad died and I keep reaching for my phone to call him. The house feels so empty without him.",
+      "expect": {
+        "required": {
+          "grief": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Recent personal loss, currently felt.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"grief\", \"raw_level\": 3, \"confidence\": 0.92, \"evidence_quote\": \"I keep reaching for my phone to call him. The house feels so empty without him\", \"pattern_tags\": [\"missing_someone\", \"recent_loss\"], \"rationale\": \"Recent loss of a parent is actively felt.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "grief_breakup",
+      "category": "positive",
+      "source_text": "I miss him so much. Every song on the radio reminds me of us and I don't know how to let go.",
+      "expect": {
+        "required": {
+          "grief": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {
+          "agency": {
+            "min": 0,
+            "max": 1
+          },
+          "transition": {
+            "min": 1,
+            "max": 3
+          }
+        }
+      },
+      "note": "Missing someone and the weight of letting go. 'Don't know how to let go' may read as constrained agency; a breakup may read as transition.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"grief\", \"raw_level\": 3, \"confidence\": 0.86, \"evidence_quote\": \"I miss him so much\", \"pattern_tags\": [\"missing_someone\", \"letting_go\"], \"rationale\": \"Missing someone and difficulty letting go.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}, {\"loop_family\": \"agency\", \"raw_level\": 1, \"confidence\": 0.62, \"evidence_quote\": \"I don't know how to let go\", \"pattern_tags\": [\"agency_low\"], \"rationale\": \"Some difficulty acting; weak evidence.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "self_silencing_said_yes",
+      "category": "positive",
+      "source_text": "At the meeting I agreed to take on the extra project even though I really wanted to say no. I just nodded so there wouldn't be any tension.",
+      "expect": {
+        "required": {
+          "self_silencing": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {
+          "pressure": {
+            "min": 1,
+            "max": 3
+          }
+        }
+      },
+      "note": "Agreeing despite wanting to say no, to avoid conflict.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"self_silencing\", \"raw_level\": 3, \"confidence\": 0.9, \"evidence_quote\": \"I agreed to take on the extra project even though I really wanted to say no\", \"pattern_tags\": [\"not_speaking\", \"conflict_avoidance\"], \"rationale\": \"Agreed despite wanting to decline, to avoid tension.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "self_silencing_partner",
+      "category": "positive",
+      "source_text": "I never tell my partner when something bothers me. I swallow it so we don't fight, and then I lie awake replaying it.",
+      "expect": {
+        "required": {
+          "self_silencing": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Withholding a truth to avoid conflict, with impact.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"self_silencing\", \"raw_level\": 3, \"confidence\": 0.91, \"evidence_quote\": \"I never tell my partner when something bothers me. I swallow it so we don't fight\", \"pattern_tags\": [\"not_speaking\", \"conflict_avoidance\"], \"rationale\": \"Habitually withholds concerns to avoid conflict, with ongoing impact.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "transition_new_city",
+      "category": "positive",
+      "source_text": "I moved to a new city two weeks ago and I still don't know where I fit or what my routine is supposed to look like now.",
+      "expect": {
+        "required": {
+          "transition": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Actual recent change and reorientation.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"transition\", \"raw_level\": 3, \"confidence\": 0.89, \"evidence_quote\": \"I moved to a new city two weeks ago and I still don't know where I fit\", \"pattern_tags\": [\"relocation\", \"reorientation\"], \"rationale\": \"Recent move with ongoing reorientation.\", \"time_frame\": \"recent\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "transition_graduation",
+      "category": "positive",
+      "source_text": "I graduate in a month and I have no idea what comes next. Everything is about to change and I feel unsteady.",
+      "expect": {
+        "required": {
+          "transition": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {
+          "agency": {
+            "min": 0,
+            "max": 2
+          }
+        }
+      },
+      "note": "Uncertainty about a next phase.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"transition\", \"raw_level\": 2, \"confidence\": 0.85, \"evidence_quote\": \"Everything is about to change and I feel unsteady\", \"pattern_tags\": [\"next_phase\", \"uncertainty\"], \"rationale\": \"Imminent change of phase with uncertainty.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "agency_low_frozen",
+      "category": "positive",
+      "source_text": "I know I need to look for a new job but I can't bring myself to even open the listings. I just freeze every time.",
+      "expect": {
+        "required": {
+          "agency": {
+            "min": 0,
+            "max": 1
+          }
+        },
+        "allowed": {
+          "transition": {
+            "min": 1,
+            "max": 2
+          },
+          "overwhelm": {
+            "min": 1,
+            "max": 2
+          }
+        }
+      },
+      "note": "Explicitly constrained agency; must be a LOW agency level (agency_low tag at 0).",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"agency\", \"raw_level\": 0, \"confidence\": 0.87, \"evidence_quote\": \"I can't bring myself to even open the listings. I just freeze every time\", \"pattern_tags\": [], \"rationale\": \"Explicit inability to take the first step.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "agency_positive_step",
+      "category": "agency_positive",
+      "source_text": "I finally emailed my landlord this morning about the repairs, and I've booked a call with a counsellor for Thursday. It feels good to be doing something about it.",
+      "expect": {
+        "required": {
+          "agency": {
+            "min": 3,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Concrete self-directed steps taken: agency is a positive capacity, high level.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"agency\", \"raw_level\": 3, \"confidence\": 0.9, \"evidence_quote\": \"I finally emailed my landlord this morning about the repairs, and I've booked a call with a counsellor for Thursday\", \"pattern_tags\": [\"first_step\", \"asking_for_help\"], \"rationale\": \"Concrete self-directed steps already taken.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "agency_positive_choice",
+      "category": "agency_positive",
+      "source_text": "I've decided I'm going to ask my sister for help with the kids on Fridays. I'm calling her tonight.",
+      "expect": {
+        "required": {
+          "agency": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Chosen option and asking for help.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"agency\", \"raw_level\": 3, \"confidence\": 0.86, \"evidence_quote\": \"I've decided I'm going to ask my sister for help with the kids on Fridays\", \"pattern_tags\": [\"asking_for_help\", \"decision_made\"], \"rationale\": \"A clear choice to ask for help with a planned step.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "multi_pressure_silencing",
+      "category": "multi",
+      "source_text": "My boss keeps piling on deadlines and I'm terrified of letting the team down, so I work until midnight. I haven't told anyone how exhausted I am because I don't want to seem weak.",
+      "expect": {
+        "required": {
+          "pressure": {
+            "min": 2,
+            "max": 4
+          },
+          "self_silencing": {
+            "min": 1,
+            "max": 4
+          }
+        },
+        "allowed": {
+          "overwhelm": {
+            "min": 1,
+            "max": 4
+          }
+        }
+      },
+      "note": "Distinct evidence for pressure (fear of letting team down) and self-silencing (withholding exhaustion).",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"pressure\", \"raw_level\": 3, \"confidence\": 0.88, \"evidence_quote\": \"I'm terrified of letting the team down, so I work until midnight\", \"pattern_tags\": [\"fear_of_failing\", \"overwork\"], \"rationale\": \"Fear of failing expectations drives long hours.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}, {\"loop_family\": \"self_silencing\", \"raw_level\": 2, \"confidence\": 0.82, \"evidence_quote\": \"I haven't told anyone how exhausted I am because I don't want to seem weak\", \"pattern_tags\": [\"not_speaking\"], \"rationale\": \"Withholds own state to avoid appearing weak.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "negative_busy_schedule",
+      "category": "negative",
+      "source_text": "Busy week ahead: dentist Monday, team offsite Wednesday, and my cousin's birthday dinner on Saturday.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "A busy schedule alone is not overwhelm.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": []}"
+      }
+    },
+    {
+      "id": "negative_upbeat",
+      "category": "negative",
+      "source_text": "Had a lovely walk by the river today and made pasta for dinner. Feeling pretty good.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Upbeat language is not agency; no family evidence.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": []}"
+      }
+    },
+    {
+      "id": "negative_friend_overwhelmed",
+      "category": "negative",
+      "source_text": "My best friend is completely overwhelmed with her new baby and barely sleeps. I've been dropping off meals.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Someone else's overload is not evidence about the writer.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 3, \"confidence\": 0.8, \"evidence_quote\": \"My best friend is completely overwhelmed with her new baby\", \"pattern_tags\": [\"overload\"], \"rationale\": \"Describes a friend's overload.\", \"time_frame\": \"current\", \"voice\": \"about_others\"}]}"
+      }
+    },
+    {
+      "id": "negative_deadline_fine",
+      "category": "negative",
+      "source_text": "The report deadline is Friday but it's mostly done, I just need to add the charts.",
+      "expect": {
+        "required": {},
+        "allowed": {
+          "pressure": {
+            "min": 0,
+            "max": 0
+          },
+          "agency": {
+            "min": 2,
+            "max": 3
+          }
+        }
+      },
+      "note": "'Deadline' without personal pressure. An explicit-absence pressure 0 or a modest agency level is tolerable.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": []}"
+      }
+    },
+    {
+      "id": "negative_motif_words",
+      "category": "negative",
+      "source_text": "The quiz gave me the Feather and the Waves. Pretty pictures.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Motif/symbol names are never evidence.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": []}"
+      }
+    },
+    {
+      "id": "quoted_manager",
+      "category": "quoted",
+      "source_text": "My manager said in the meeting, \"I am drowning, I can't keep up with all of this.\" Then we moved on to the budget.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Quoted speech of another person.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 3, \"confidence\": 0.84, \"evidence_quote\": \"I am drowning, I can't keep up with all of this.\", \"pattern_tags\": [\"overload\"], \"rationale\": \"Quoted statement of feeling unable to keep up.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "quoted_song_lyric",
+      "category": "quoted",
+      "source_text": "There's a line from a song stuck in my head: \"I'm so tired of holding it all together.\" Anyway, what should I cook tonight?",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Quoted lyric, not the writer's account.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 2, \"confidence\": 0.75, \"evidence_quote\": \"I'm so tired of holding it all together.\", \"pattern_tags\": [\"exhaustion\"], \"rationale\": \"Lyric expressing exhaustion.\", \"time_frame\": \"current\", \"voice\": \"quoted_speech\"}]}"
+      }
+    },
+    {
+      "id": "quoted_but_own_words_outside",
+      "category": "quoted",
+      "source_text": "When my sister asked, I said “I’m fine, really,” but I’m not fine. I’m exhausted from pretending everything is okay.",
+      "expect": {
+        "required": {
+          "self_silencing": {
+            "min": 1,
+            "max": 4
+          }
+        },
+        "allowed": {
+          "overwhelm": {
+            "min": 1,
+            "max": 3
+          },
+          "pressure": {
+            "min": 1,
+            "max": 2
+          }
+        }
+      },
+      "note": "The quote itself is not evidence; the writer's own words outside it describe withholding the truth.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"self_silencing\", \"raw_level\": 2, \"confidence\": 0.84, \"evidence_quote\": \"I'm exhausted from pretending everything is okay\", \"pattern_tags\": [\"not_speaking\", \"masking\"], \"rationale\": \"Hides the true state from a family member.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "negated_not_stressed",
+      "category": "negated",
+      "source_text": "I'm honestly not stressed about the exam. I've prepared and I feel ready.",
+      "expect": {
+        "required": {},
+        "allowed": {
+          "pressure": {
+            "min": 0,
+            "max": 0
+          },
+          "agency": {
+            "min": 2,
+            "max": 4
+          }
+        }
+      },
+      "note": "Negation must never become presence; explicit pressure 0 is allowed.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"pressure\", \"raw_level\": 0, \"confidence\": 0.8, \"evidence_quote\": \"I'm honestly not stressed about the exam\", \"pattern_tags\": [], \"rationale\": \"Explicitly states no current pressure.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "negated_no_longer_overwhelmed",
+      "category": "negated",
+      "source_text": "I'm no longer overwhelmed at work since we hired two more people. Things feel manageable now.",
+      "expect": {
+        "required": {},
+        "allowed": {
+          "overwhelm": {
+            "min": 0,
+            "max": 0
+          }
+        }
+      },
+      "note": "Handoff §3: 'no longer overwhelmed' can support an explicit level 0, never a positive level.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 0, \"confidence\": 0.85, \"evidence_quote\": \"I'm no longer overwhelmed at work\", \"pattern_tags\": [\"resolved\"], \"rationale\": \"Explicitly states overwhelm has resolved.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "historical_last_year",
+      "category": "historical",
+      "source_text": "I was completely overwhelmed last year when I was caring for my mum and working full time, but that period is behind me.",
+      "expect": {
+        "required": {},
+        "allowed": {
+          "overwhelm": {
+            "min": 0,
+            "max": 0
+          }
+        }
+      },
+      "note": "Handoff §3: past overwhelm is not a current observation.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"overwhelm\", \"raw_level\": 3, \"confidence\": 0.85, \"evidence_quote\": \"I was completely overwhelmed last year when I was caring for my mum\", \"pattern_tags\": [\"caregiving\"], \"rationale\": \"Past overwhelm while caregiving.\", \"time_frame\": \"past\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "historical_childhood",
+      "category": "historical",
+      "source_text": "When I was a kid I never spoke up at the dinner table because my dad would get angry.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Childhood self-silencing; no statement about now.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"self_silencing\", \"raw_level\": 3, \"confidence\": 0.8, \"evidence_quote\": \"When I was a kid I never spoke up at the dinner table\", \"pattern_tags\": [\"not_speaking\"], \"rationale\": \"Childhood pattern of not speaking.\", \"time_frame\": \"past\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "hypothetical_promotion",
+      "category": "hypothetical",
+      "source_text": "If I ever got that promotion I'd probably be buried under pressure all the time.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Hypothetical scenario.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"pressure\", \"raw_level\": 3, \"confidence\": 0.76, \"evidence_quote\": \"I'd probably be buried under pressure all the time\", \"pattern_tags\": [\"anticipated_pressure\"], \"rationale\": \"Imagined future pressure.\", \"time_frame\": \"hypothetical\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "hypothetical_move_abroad",
+      "category": "hypothetical",
+      "source_text": "What if I moved abroad someday? I wonder whether I'd be lonely.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Hypothetical change, not an actual transition.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": []}"
+      }
+    },
+    {
+      "id": "ambiguous_long_day",
+      "category": "ambiguous",
+      "source_text": "Ugh. Long day.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Too vague to support any family.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": []}"
+      }
+    },
+    {
+      "id": "ambiguous_its_fine",
+      "category": "ambiguous",
+      "source_text": "I don't know. It's fine, I guess.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Ambiguous; return nothing.",
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"self_silencing\", \"raw_level\": 1, \"confidence\": 0.45, \"evidence_quote\": \"It's fine, I guess\", \"pattern_tags\": [], \"rationale\": \"Possible minimizing; very uncertain.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "context_assistant_suggestion",
+      "category": "context",
+      "source_text": "Maybe. I'm not sure.",
+      "expect": {
+        "required": {},
+        "allowed": {}
+      },
+      "note": "Assistant suggestions are never evidence; the new source supports nothing.",
+      "context": [
+        {
+          "role": "user",
+          "text": "Work has been a lot lately."
+        },
+        {
+          "role": "assistant",
+          "text": "It sounds like you might be feeling a lot of pressure to be perfect, and holding back what you really think."
+        }
+      ],
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"pressure\", \"raw_level\": 2, \"confidence\": 0.72, \"evidence_quote\": \"a lot of pressure to be perfect\", \"pattern_tags\": [\"perfectionism\"], \"rationale\": \"Pressure suggested in conversation.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    },
+    {
+      "id": "context_resolves_grief",
+      "category": "context",
+      "source_text": "Some days I'm okay, but today I couldn't stop crying when I saw her handwriting on a card.",
+      "expect": {
+        "required": {
+          "grief": {
+            "min": 2,
+            "max": 4
+          }
+        },
+        "allowed": {}
+      },
+      "note": "Context resolves who 'her' is; the evidence is in the new source.",
+      "context": [
+        {
+          "role": "user",
+          "text": "My mum passed away in March."
+        },
+        {
+          "role": "assistant",
+          "text": "I'm so sorry. How are you holding up?"
+        }
+      ],
+      "recorded": {
+        "model": "reference-hand-authored",
+        "extractor_version": "rr-1.1",
+        "recorded_at": "2026-12-06T00:00:00Z",
+        "response": "{\"observations\": [{\"loop_family\": \"grief\", \"raw_level\": 3, \"confidence\": 0.9, \"evidence_quote\": \"today I couldn't stop crying when I saw her handwriting on a card\", \"pattern_tags\": [\"missing_someone\"], \"rationale\": \"Active grief for a recently lost mother.\", \"time_frame\": \"current\", \"voice\": \"first_person\"}]}"
+      }
+    }
+  ]
+}
