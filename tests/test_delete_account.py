@@ -30,6 +30,8 @@ async def test_delete_resolves_email_from_db_when_access_token_has_none():
     c, cognito, user_svc = _controller()
     # Access-token profile: only sub, no email.
     user_svc.get_user_profile.return_value = SimpleNamespace(email="real@example.com")
+    # The login is resolved by sub; its username is the profile email here.
+    cognito.find_username_by_sub.return_value = "real@example.com"
 
     result = await c.delete_account({"sub": "user-123"})
 
@@ -40,6 +42,9 @@ async def test_delete_resolves_email_from_db_when_access_token_has_none():
 
 async def test_delete_uses_email_claim_when_present():
     c, cognito, user_svc = _controller()
+
+    # The login is resolved by sub; its username is the email here.
+    cognito.find_username_by_sub.return_value = "a@b.com"
 
     result = await c.delete_account({"id": "user-1", "email": "a@b.com"})
 

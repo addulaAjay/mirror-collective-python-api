@@ -126,7 +126,10 @@ class _Queue:
 
 def _controller(module: Any) -> Any:
     controller = module.AuthController.__new__(module.AuthController)
-    controller.cognito_service = MagicMock(admin_delete_user=AsyncMock())
+    controller.cognito_service = MagicMock(
+        admin_delete_user=AsyncMock(),
+        find_username_by_sub=AsyncMock(return_value="p@example.com"),
+    )
     controller.user_service = MagicMock(
         get_user_profile=AsyncMock(return_value=MagicMock(email="p@example.com")),
         delete_user_account=AsyncMock(),

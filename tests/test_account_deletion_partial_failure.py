@@ -26,6 +26,8 @@ USER = {"id": "user-1", "email": "person@example.com"}
 def _controller(profile_delete_raises: bool = False):
     cognito = MagicMock()
     cognito.admin_delete_user = AsyncMock(return_value={})
+    # The login is resolved by sub; its username is the profile email here.
+    cognito.find_username_by_sub = AsyncMock(return_value=USER["email"])
     users = MagicMock()
     users.get_user_profile = AsyncMock(return_value=MagicMock(email=USER["email"]))
     users.delete_user_account = AsyncMock(
