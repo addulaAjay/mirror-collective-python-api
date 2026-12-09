@@ -421,6 +421,20 @@ class PatternObservationRepo(_RepoBase):
         rows = await self._query(Key("user_id").eq(user_id) & Key("sk").eq(ERASED_SK))
         return bool(rows)
 
+    async def mark_erased(self, user_id: str) -> None:
+        """Write the account's ``~erased`` marker (idempotent, keeps the first
+        time). From then on no queued result can write, and the Reflection
+        Room routes refuse the account (api/erasure_gate.py)."""
+        await self._put_if(
+            {
+                "user_id": user_id,
+                "sk": ERASED_SK,
+                "kind": "erased",
+                "erased_at": format_ts(datetime.now(timezone.utc)),
+            },
+            Attr("sk").not_exists(),
+        )
+
     async def erase_user(self, user_id: str) -> int:
         """Account deletion: remove every row and block late queued results.
 
@@ -430,17 +444,7 @@ class PatternObservationRepo(_RepoBase):
         The marker is written first: from then on no queued result can write,
         even if the bulk delete below is cut short.
         """
-        if not await self.is_user_erased(user_id):
-            await self._put_all(
-                [
-                    {
-                        "user_id": user_id,
-                        "sk": ERASED_SK,
-                        "kind": "erased",
-                        "erased_at": format_ts(datetime.now(timezone.utc)),
-                    }
-                ]
-            )
+        await self.mark_erased(user_id)
         rows = await self._query(Key("user_id").eq(user_id))
         doomed = [r["sk"] for r in rows if r["sk"] != ERASED_SK]
         await self._delete_keys(user_id, doomed)

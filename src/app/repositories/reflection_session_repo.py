@@ -107,3 +107,13 @@ class ReflectionSessionRepo(_RepoBase):
         existing.room_skin_override = room_skin_override
         existing.updated_at = _utcnow_iso()
         return await self.put(existing)
+
+    async def delete_for_user(self, user_id: str) -> int:
+        """Account deletion (handoff §14): remove every row of the user."""
+        try:
+            return await self._delete_user_rows(
+                self.table_name, user_id, ("session_id",), index_name=GSI_USER_CREATED
+            )
+        except ClientError as exc:
+            logger.error("DDB delete error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to delete reflection sessions") from exc

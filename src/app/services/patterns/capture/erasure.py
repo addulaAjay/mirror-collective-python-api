@@ -1,19 +1,20 @@
 """Remove derived pattern evidence when the user deletes its source (§14).
 
-Called from the deletion paths that exist today: account deletion and
-ConversationService.delete_conversation. Chat has no single-message edit or
-delete yet; when one is added it should call ``erase_conversation_evidence``
-with the one message (or enqueue a new source version for an edit).
+Called from ConversationService.delete_conversation. Account deletion erases
+every Reflection Room table instead (services/account_erasure.py). Chat has
+no single-message edit or delete yet; when one is added it should call
+``erase_conversation_evidence`` with the one message (or enqueue a new source
+version for an edit).
 
-Both helpers write tombstones (see PatternObservationRepo) so a result still
-in the queue cannot bring the evidence back, then invalidate the user's
-published snapshot pointer (PatternSnapshotRepo.invalidate) so readers that
-use it without rebuilding (the chat preflight) stop showing patterns from the
+It writes tombstones (see PatternObservationRepo) so a result still in the
+queue cannot bring the evidence back, then invalidates the user's published
+snapshot pointer (PatternSnapshotRepo.invalidate) so readers that use it
+without rebuilding (the chat preflight) stop showing patterns from the
 deleted evidence at once; the next GET /echo/snapshot republishes. The
 pointer is invalidated even if removing the evidence failed: hiding patterns
 is always safe, serving deleted ones is not.
 
-They never raise: the user's deletion must not fail because derived data
+It never raises: the user's deletion must not fail because derived data
 could not be removed. A failure is logged at ERROR with the ids needed to
 finish the job out of band.
 """
@@ -46,36 +47,6 @@ async def invalidate_published_snapshot(
             type(exc).__name__,
         )
         return False
-    return True
-
-
-async def erase_user_evidence(
-    user_id: str,
-    *,
-    repo_factory: Optional[RepoFactory] = None,
-    snapshots_factory: Optional[RepoFactory] = None,
-) -> bool:
-    erased = await _erase_user_rows(user_id, repo_factory)
-    invalidated = await invalidate_published_snapshot(
-        user_id, snapshots_factory=snapshots_factory
-    )
-    return erased and invalidated
-
-
-async def _erase_user_rows(user_id: str, repo_factory: Optional[RepoFactory]) -> bool:
-    try:
-        repo = (repo_factory or PatternObservationRepo)()
-        removed = await repo.erase_user(user_id)
-    except Exception as exc:  # noqa: BLE001 — must not fail account deletion
-        logger.error(
-            "pattern evidence erasure failed: user_id=%s scope=account "
-            "error_type=%s. Remove this user's rows from the pattern "
-            "observations table out of band.",
-            user_id,
-            type(exc).__name__,
-        )
-        return False
-    logger.info("pattern evidence erased: user_id=%s rows=%d", user_id, removed)
     return True
 
 

@@ -114,3 +114,11 @@ class UserPersonalizationRepo(_RepoBase):
         if private_mode is not None:
             prefs.flags.private_mode = private_mode
         return await self.upsert(prefs)
+
+    async def delete_for_user(self, user_id: str) -> int:
+        """Account deletion (handoff §14): remove every row of the user."""
+        try:
+            return await self._delete_user_rows(self.table_name, user_id, ("user_id",))
+        except ClientError as exc:
+            logger.error("DDB delete error on %s: %s", self.table_name, exc)
+            raise InternalServerError("Failed to delete user personalization") from exc

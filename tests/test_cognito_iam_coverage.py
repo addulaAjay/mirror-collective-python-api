@@ -10,13 +10,19 @@ client-id/access-token calls (sign_up, initiate_auth, get_user, ...) are not.
 import re
 from pathlib import Path
 
+import yaml
+
+from tests.test_serverless_data_protection import _CfnLoader
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 SERVERLESS_YML = ROOT / "serverless.yml"
 
 # Matches calls and bare method references (`self.client.admin_get_user,` is
 # passed to an executor), anywhere in src/.
-_CALL = re.compile(r"\.((?:admin_[a-z_]+)|(?:describe_user_pool(?:_client)?))\b")
+_CALL = re.compile(
+    r"\.((?:admin_[a-z_]+)|(?:describe_user_pool(?:_client)?)|(?:list_users))\b"
+)
 
 
 def _to_action(method: str) -> str:
@@ -35,15 +41,26 @@ def _code_actions() -> set:
 
 
 def _granted_actions() -> set:
-    return set(re.findall(r"cognito-idp:[A-Za-z]+", SERVERLESS_YML.read_text()))
+    """Cognito actions in Allow statements of the parsed IAM role (a comment
+    or a string elsewhere in serverless.yml does not count)."""
+    template = yaml.load(SERVERLESS_YML.read_text(), Loader=_CfnLoader)
+    granted: set = set()
+    for st in template["provider"]["iam"]["role"]["statements"]:
+        if st.get("Effect") != "Allow":
+            continue
+        actions = st.get("Action") or []
+        granted |= {a for a in actions if str(a).startswith("cognito-idp:")}
+    return granted
 
 
 def test_the_scan_finds_the_known_admin_calls():
     # Guards the guard: if the regex stopped matching, the coverage test
     # below would pass vacuously.
-    assert {"cognito-idp:AdminGetUser", "cognito-idp:AdminDeleteUser"} <= (
-        _code_actions()
-    )
+    assert {
+        "cognito-idp:AdminGetUser",
+        "cognito-idp:AdminDeleteUser",
+        "cognito-idp:ListUsers",
+    } <= _code_actions()
 
 
 def test_every_cognito_admin_call_is_granted():

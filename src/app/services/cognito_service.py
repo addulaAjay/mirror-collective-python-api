@@ -495,6 +495,28 @@ class CognitoService:
             )
             raise CognitoServiceError(f"Admin account deletion failed: {str(e)}")
 
+    async def find_username_by_sub(self, sub: str) -> Optional[str]:
+        """Return the Cognito username whose ``sub`` is ``sub``, or None.
+
+        ``sub`` is a searchable ListUsers attribute; ``=`` is an exact match.
+        Used when a delete by email says "not found" but the login may still
+        exist under a different username. Errors propagate: the caller must
+        not treat a failed lookup as "already deleted".
+        """
+        if not sub or '"' in sub or "\\" in sub:
+            raise ValueError("invalid sub")
+        try:
+            response = await asyncio.to_thread(
+                self.client.list_users,
+                UserPoolId=self.user_pool_id,
+                Filter=f'sub = "{sub}"',
+                Limit=1,
+            )
+        except ClientError as e:
+            self._handle_cognito_error(e, "find_username_by_sub")
+        users = response.get("Users") or []
+        return users[0].get("Username") if users else None
+
     async def soft_delete_user(self, username: str) -> Dict[str, Any]:
         """Soft delete user by disabling account instead of deleting"""
         try:

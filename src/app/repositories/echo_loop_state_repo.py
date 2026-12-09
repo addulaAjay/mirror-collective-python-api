@@ -5,7 +5,7 @@ Public methods:
   * ``get(user_id, loop_id)`` — single loop row
   * ``upsert(state)`` — write or overwrite one row
   * ``upsert_many(states)`` — bulk write (used by quiz seeder, spec §8.3)
-  * ``delete_for_user(user_id)`` — wipe all rows for a user (test helper)
+  * ``delete_for_user(user_id)`` — wipe all rows for a user (account deletion)
 """
 
 from __future__ import annotations
@@ -94,20 +94,11 @@ class EchoLoopStateRepo(_RepoBase):
         return results
 
     async def delete_for_user(self, user_id: str) -> int:
-        """Wipe all loop rows for a user. Returns count deleted."""
-        rows = await self.query_by_user(user_id)
-        if not rows:
-            return 0
+        """Account deletion: wipe all loop rows for a user. Returns count."""
         try:
-            async with self.session.resource(
-                "dynamodb", **self._get_dynamodb_kwargs()
-            ) as ddb:
-                table = await ddb.Table(self.table_name)
-                for r in rows:
-                    await table.delete_item(
-                        Key={"user_id": r.user_id, "loop_id": r.loop_id}
-                    )
-            return len(rows)
+            return await self._delete_user_rows(
+                self.table_name, user_id, ("user_id", "loop_id")
+            )
         except ClientError as exc:
             logger.error(f"DDB delete error on {self.table_name}: {exc}")
             raise InternalServerError(

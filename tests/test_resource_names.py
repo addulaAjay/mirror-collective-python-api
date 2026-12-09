@@ -56,6 +56,9 @@ LIVE_PRODUCTION_V2 = {
     ),
     # Reflection Room V1.1 capture queue — not yet deployed; added with it.
     "SQS_PATTERN_CAPTURE_QUEUE": f"{SERVICE}-pattern-capture-production-v2",
+    # Account-erasure queue (Reflection Room §14) — not yet deployed; added
+    # with it.
+    "SQS_ACCOUNT_ERASURE_QUEUE": f"{SERVICE}-account-erasure-production-v2",
     "ECHO_MEDIA_BUCKET": "mirror-collective-vault-storage-production-v2",
     "EMAIL_ASSETS_BUCKET": "mirror-collective-email-assets-production-v2",
 }

@@ -1,10 +1,10 @@
 """Derived pattern evidence follows the user's deletions (handoff §14).
 
-Chat has no message edit or single-message delete today. The deletion paths
-that exist are account deletion (DELETE /api/auth/account) and
-ConversationService.delete_conversation (not routed yet). Both remove the
-derived observations and block late queued results; neither lets an erasure
-failure break the user-facing deletion.
+Chat has no message edit or single-message delete today. This file covers
+ConversationService.delete_conversation (not routed yet): it removes the
+derived observations, blocks late queued results and never lets an erasure
+failure break the deletion. Account deletion is covered by
+test_account_erasure_cascade.py.
 """
 
 from __future__ import annotations
@@ -77,21 +77,6 @@ def _message(mid: str, ts: str, role: str = "user"):
     return SimpleNamespace(message_id=mid, timestamp=ts, role=role)
 
 
-async def test_erase_user_evidence_removes_everything(repo):
-    await _store(repo, "m1", TS1)
-    assert await erasure.erase_user_evidence("u1", repo_factory=lambda: repo) is True
-    assert await _active(repo) == []
-    assert await repo.is_user_erased("u1") is True
-
-
-async def test_erase_user_evidence_failure_is_logged_not_raised(caplog):
-    broken = MagicMock()
-    broken.erase_user = AsyncMock(side_effect=RuntimeError("ddb down"))
-    ok = await erasure.erase_user_evidence("u1", repo_factory=lambda: broken)
-    assert ok is False
-    assert "u1" in caplog.text and "pattern evidence erasure failed" in caplog.text
-
-
 async def test_erase_conversation_evidence_removes_only_its_user_turns(repo):
     await _store(repo, "m1", TS1)
     await _store(repo, "m2", TS2)
@@ -122,29 +107,6 @@ async def test_erase_conversation_evidence_failure_is_logged_not_raised(caplog):
 
 
 # ── wiring into the existing deletion paths ──────────────────────────────
-
-
-async def test_account_deletion_erases_pattern_evidence(monkeypatch):
-    from src.app.controllers import auth_controller as module
-
-    calls = []
-
-    async def fake_erase(user_id, **_kw):
-        calls.append(user_id)
-        return False  # even a failed erasure must not fail the deletion
-
-    monkeypatch.setattr(module, "erase_user_evidence", fake_erase)
-    controller = module.AuthController.__new__(module.AuthController)
-    controller.cognito_service = MagicMock(admin_delete_user=AsyncMock())
-    controller.user_service = MagicMock(
-        get_user_profile=AsyncMock(return_value=MagicMock(email="p@example.com")),
-        delete_user_account=AsyncMock(),
-    )
-
-    result = await controller.delete_account({"id": "user-1", "email": "p@e.com"})
-
-    assert result.success is True
-    assert calls == ["user-1"]
 
 
 @pytest.fixture
@@ -229,21 +191,6 @@ async def test_conversation_deletion_invalidates_the_published_snapshot(
     after = await svc.current("u1", now=now)
     assert after.loops == [] and after.snapshot_id != before.snapshot_id
     assert (await snapshots.get_current("u1")).snapshot.snapshot_id == after.snapshot_id
-
-
-async def test_account_erasure_invalidates_the_published_snapshot(repo, snapshots):
-    from src.app.services.patterns.snapshot_service import PatternSnapshotService
-
-    await _store(repo, "m1", TS1)
-    now = parse_message_ts(TS1) + timedelta(minutes=1)
-    await PatternSnapshotService(repo, snapshots=snapshots).current("u1", now=now)
-
-    ok = await erasure.erase_user_evidence(
-        "u1", repo_factory=lambda: repo, snapshots_factory=lambda: snapshots
-    )
-
-    assert ok is True
-    assert await snapshots.get_current("u1") is None
 
 
 async def test_snapshot_invalidation_is_attempted_even_if_evidence_erasure_fails(

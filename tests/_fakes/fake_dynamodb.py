@@ -120,11 +120,16 @@ class FakeTable:
         self,
         primary_key: List[str],
         indexes: Optional[Dict[str, List[str]]] = None,
+        page_size: Optional[int] = None,
     ):
         if not (1 <= len(primary_key) <= 2):
             raise ValueError("primary_key must have 1 or 2 attributes")
         self.primary_key = list(primary_key)
         self.indexes: Dict[str, List[str]] = indexes or {}
+        # When set, ``query`` returns at most this many items per call plus a
+        # ``LastEvaluatedKey`` (like DynamoDB's 1 MB pages), so pagination
+        # loops are exercised.
+        self.page_size = page_size
         # Items keyed by tuple(primary_key_values).
         self._items: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
         # (method, kwargs-without-condition) for every get_item/query call.
@@ -209,6 +214,14 @@ class FakeTable:
             )
         if Limit is not None:
             results = results[:Limit]
+        start = kw.get("ExclusiveStartKey")
+        if start is not None:
+            keys = [self._key_tuple(i) for i in results]
+            results = results[keys.index(self._key_tuple(start)) + 1 :]
+        if self.page_size is not None and len(results) > self.page_size:
+            page = results[: self.page_size]
+            last = {k: page[-1][k] for k in self.primary_key}
+            return {"Items": page, "Count": len(page), "LastEvaluatedKey": last}
         return {"Items": results, "Count": len(results)}
 
     def batch_writer(self) -> "_FakeBatchWriter":

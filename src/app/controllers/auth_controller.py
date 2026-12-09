@@ -22,11 +22,12 @@ from ..api.models import (
     UserBasic,
     UserRegistrationRequest,
 )
+from ..core.exceptions import UserNotFoundError
 from ..core.log_sanitize import mask_email
+from ..services.account_erasure import get_account_erasure_requester
 from ..services.cognito_service import get_cognito_service
 from ..services.dynamodb_service import get_dynamodb_service
 from ..services.echo_service import get_echo_service
-from ..services.patterns.capture.erasure import erase_user_evidence
 from ..services.user_linking_service import UserLinkingService
 from ..services.user_service import UserService
 
@@ -379,11 +380,38 @@ class AuthController:
                 message="Unable to identify account for deletion. Please try again.",
             )
 
-        # Cognito first: removing the login is what the user is actually
-        # asking for. If this fails nothing has been destroyed, so the error
-        # propagates and the account is left intact.
-        await self.cognito_service.admin_delete_user(user_email)
-        logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
+        # Every Reflection Room record (handoff §14), requested BEFORE the
+        # login is deleted. Writes the ~erased marker (the data is unreadable
+        # from here on) and queues the bulk delete, which can outlast the API
+        # Gateway timeout. Requested afterwards, a Lambda that died between
+        # the two left no marker and no job, and the client's retry failed on
+        # the missing Cognito user, so the erasure was lost. Every step is
+        # idempotent, so a retry simply requests it again. Never raises: a
+        # failure is retried by SQS or alarmed with the id
+        # (services/account_erasure.py), and must not keep the login alive.
+        await get_account_erasure_requester().request(user_id)
+
+        # Then Cognito: removing the login is what the user is actually
+        # asking for. The login is resolved by sub, never by the profile's
+        # email: that email can differ from the Cognito username, and can
+        # even be ANOTHER user's username now (reused address, case drift),
+        # so deleting by email could remove someone else's login. A failed
+        # lookup or delete propagates, leaving login and profile intact for
+        # the retry. No login for this sub means an earlier attempt already
+        # deleted it and died before finishing: carry on with the rest.
+        username = await self.cognito_service.find_username_by_sub(user_id)
+        if username:
+            try:
+                await self.cognito_service.admin_delete_user(username)
+                logger.info(f"Deleted Cognito login for user_id={user_id}")
+            except UserNotFoundError:
+                # Deleted between the lookup and the delete: same outcome.
+                logger.warning(f"Cognito login for user_id={user_id} already gone")
+        else:
+            logger.warning(
+                f"No Cognito login for user_id={user_id} "
+                f"({mask_email(user_email)}); already deleted, finishing"
+            )
 
         # The profile second. By this point access is already gone, so a
         # failure here must NOT be reported as a failed deletion — the user
@@ -401,10 +429,5 @@ class AuthController:
                 f"({e}). The account is inaccessible as intended; the row needs "
                 "removing out of band."
             )
-
-        # Reflection Room evidence derived from the user's chat (handoff §14).
-        # Best-effort like the profile: access is already gone, and a failure
-        # is logged with the id for out-of-band cleanup.
-        await erase_user_evidence(user_id)
 
         return GeneralApiResponse(success=True, message="Account deleted successfully")
