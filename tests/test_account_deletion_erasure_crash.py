@@ -204,3 +204,34 @@ async def test_not_found_by_email_and_lookup_fails_does_not_report_success(monke
     # Not reported as deleted; the login and profile are kept for the retry.
     assert world.cognito_users == {"old@example.com"}
     assert world.profiles == {USER_ID}
+
+
+async def test_another_users_login_with_the_profile_email_is_never_deleted(monkeypatch):
+    # The profile still says p@example.com, but that address is now another
+    # user's Cognito username (reused / case-insensitive collision). Only the
+    # login whose sub is this user's may be deleted.
+    world = World()
+    world.cognito_users = {EMAIL, "mine@example.com"}
+    world.username_by_sub = {USER_ID: "mine@example.com", "someone-else": EMAIL}
+
+    result = await _controller(world, monkeypatch).delete_account(ACCESS_TOKEN_USER)
+
+    assert result.success is True
+    assert world.cognito_users == {EMAIL}, "deleted the wrong user's login"
+
+
+@pytest.mark.parametrize("die_at", ["before_cognito", "after_cognito"])
+async def test_a_crash_on_the_sub_path_is_finished_by_the_retry(monkeypatch, die_at):
+    world = World()
+    world.cognito_users = {"old@example.com"}
+    world.username_by_sub = {USER_ID: "old@example.com"}
+    world.die_at = die_at
+    controller = _controller(world, monkeypatch)
+
+    with pytest.raises(LambdaDied):
+        await controller.delete_account(ACCESS_TOKEN_USER)
+    retry = await controller.delete_account(ACCESS_TOKEN_USER)
+
+    assert retry.success is True
+    assert not world.cognito_users and not world.profiles
+    assert USER_ID in world.erasures

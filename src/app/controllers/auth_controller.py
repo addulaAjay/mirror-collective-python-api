@@ -392,31 +392,26 @@ class AuthController:
         await get_account_erasure_requester().request(user_id)
 
         # Then Cognito: removing the login is what the user is actually
-        # asking for. If this fails the error propagates and the login and
-        # profile are left intact for the retry. UserNotFound means an earlier
-        # attempt already deleted the login and died before finishing, so
-        # carry on with the rest instead of failing the retry forever.
-        try:
-            await self.cognito_service.admin_delete_user(user_email)
-            logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
-        except UserNotFoundError:
-            # Not found BY EMAIL does not prove the login is gone: the
-            # profile's email can differ from the Cognito username (changed
-            # address, case drift). Look the login up by sub; only if that
-            # also finds nothing is it really already deleted. A failed
-            # lookup propagates, so a live login is never reported deleted.
-            username = await self.cognito_service.find_username_by_sub(user_id)
-            if username:
+        # asking for. The login is resolved by sub, never by the profile's
+        # email: that email can differ from the Cognito username, and can
+        # even be ANOTHER user's username now (reused address, case drift),
+        # so deleting by email could remove someone else's login. A failed
+        # lookup or delete propagates, leaving login and profile intact for
+        # the retry. No login for this sub means an earlier attempt already
+        # deleted it and died before finishing: carry on with the rest.
+        username = await self.cognito_service.find_username_by_sub(user_id)
+        if username:
+            try:
                 await self.cognito_service.admin_delete_user(username)
-                logger.warning(
-                    f"Cognito username differed from profile email for "
-                    f"user_id={user_id}; deleted the login found by sub"
-                )
-            else:
-                logger.warning(
-                    f"Cognito user {mask_email(user_email)} already deleted "
-                    f"(retry of user_id={user_id}); finishing the deletion"
-                )
+                logger.info(f"Deleted Cognito login for user_id={user_id}")
+            except UserNotFoundError:
+                # Deleted between the lookup and the delete: same outcome.
+                logger.warning(f"Cognito login for user_id={user_id} already gone")
+        else:
+            logger.warning(
+                f"No Cognito login for user_id={user_id} "
+                f"({mask_email(user_email)}); already deleted, finishing"
+            )
 
         # The profile second. By this point access is already gone, so a
         # failure here must NOT be reported as a failed deletion — the user

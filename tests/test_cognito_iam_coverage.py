@@ -10,6 +10,10 @@ client-id/access-token calls (sign_up, initiate_auth, get_user, ...) are not.
 import re
 from pathlib import Path
 
+import yaml
+
+from tests.test_serverless_data_protection import _CfnLoader
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 SERVERLESS_YML = ROOT / "serverless.yml"
@@ -37,7 +41,16 @@ def _code_actions() -> set:
 
 
 def _granted_actions() -> set:
-    return set(re.findall(r"cognito-idp:[A-Za-z]+", SERVERLESS_YML.read_text()))
+    """Cognito actions in Allow statements of the parsed IAM role (a comment
+    or a string elsewhere in serverless.yml does not count)."""
+    template = yaml.load(SERVERLESS_YML.read_text(), Loader=_CfnLoader)
+    granted: set = set()
+    for st in template["provider"]["iam"]["role"]["statements"]:
+        if st.get("Effect") != "Allow":
+            continue
+        actions = st.get("Action") or []
+        granted |= {a for a in actions if str(a).startswith("cognito-idp:")}
+    return granted
 
 
 def test_the_scan_finds_the_known_admin_calls():

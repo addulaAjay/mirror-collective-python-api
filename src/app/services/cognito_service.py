@@ -505,12 +505,15 @@ class CognitoService:
         """
         if not sub or '"' in sub or "\\" in sub:
             raise ValueError("invalid sub")
-        response = await asyncio.to_thread(
-            self.client.list_users,
-            UserPoolId=self.user_pool_id,
-            Filter=f'sub = "{sub}"',
-            Limit=1,
-        )
+        try:
+            response = await asyncio.to_thread(
+                self.client.list_users,
+                UserPoolId=self.user_pool_id,
+                Filter=f'sub = "{sub}"',
+                Limit=1,
+            )
+        except ClientError as e:
+            self._handle_cognito_error(e, "find_username_by_sub")
         users = response.get("Users") or []
         return users[0].get("Username") if users else None
 

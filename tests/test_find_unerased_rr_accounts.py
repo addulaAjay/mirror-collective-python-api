@@ -335,3 +335,21 @@ def test_half_deleted_accounts_are_reported_and_never_enqueued(tmp_path, capsys)
     assert "half1" in out
     assert world["sqs"].sent == []
     assert code == finder.EXIT_OK
+
+
+def test_marker_rows_and_live_login_is_reported_not_targeted():
+    # The job also failed: marker, leftover rows AND a live login. Still a
+    # human case, never an erasure target while the login exists.
+    world = _half_deleted_world()
+    world["dynamodb"].tables[_name("pattern-observations")] = ReadOnlyTable(
+        [
+            {"user_id": "half1", "sk": "~erased"},
+            {"user_id": "half1", "sk": "src#a#obs#x"},
+        ]
+    )
+    found = finder.find_orphans(
+        world["dynamodb"], world["cognito"], stage=STAGE, pool_id=POOL
+    )
+
+    assert found.marked_but_live == ["half1"]
+    assert "half1" not in found.owners

@@ -86,6 +86,10 @@ loops, mirror moments, life anchors, conversations and messages.
   `~erased` marker and then the Cognito delete failed, and the user did not
   retry. They can still sign in, but every Reflection Room call returns 401.
   The finder lists these on every run as "marked erased but login still
-  live" and never enqueues them. Confirm with the user, then delete the
-  login by hand (Cognito console, or `aws cognito-idp admin-delete-user`)
-  and the profile row; the Reflection Room data is already erased.
+  live" and never enqueues them. Confirm with the user, then find the login
+  by sub (its username may not be the email):
+  `aws cognito-idp list-users --user-pool-id <pool> --filter 'sub = "<id>"'`,
+  delete it (`aws cognito-idp admin-delete-user --username <username>`) and
+  the profile row. The marker only proves the erasure was queued, not that
+  it finished: re-run the finder afterwards, and any rows left behind show
+  up as orphans to enqueue.
