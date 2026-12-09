@@ -891,40 +891,42 @@ class DynamoDBService:
         """
         try:
             dynamodb = await self._get_resource()
+            conversations_table = await dynamodb.Table(self.conversations_table)
 
-            # Delete all messages first
-            messages_table = await dynamodb.Table(self.messages_table)
-
-            # Query all messages for this conversation
-            response = await messages_table.query(
-                KeyConditionExpression="conversation_id = :conversation_id",
-                ExpressionAttributeValues={":conversation_id": conversation_id},
+            # Ownership first: nothing is deleted for a conversation that is
+            # not this user's (the batch-delete grant on messages makes a
+            # missed check here a cross-user delete).
+            conversation_response = await conversations_table.get_item(
+                Key={"conversation_id": conversation_id, "user_id": user_id}
             )
+            if "Item" not in conversation_response:
+                return False
 
-            # Delete messages in batches. aioboto3's batch_writer is an ASYNC
-            # context manager; using `with` (not `async with`) silently skipped
-            # the flush-on-exit, so buffered deletes were never written to
-            # DynamoDB — orphaned messages would accumulate after a
-            # conversation delete.
-            if response.get("Items"):
-                async with messages_table.batch_writer() as batch:
-                    for item in response["Items"]:
+            # Every page of messages: a query returns at most 1 MB, so a long
+            # conversation left the rest behind. aioboto3's batch_writer is an
+            # ASYNC context manager; `with` (not `async with`) skipped the
+            # flush on exit and never wrote the deletes.
+            messages_table = await dynamodb.Table(self.messages_table)
+            query: Dict[str, Any] = {
+                "KeyConditionExpression": "conversation_id = :conversation_id",
+                "ExpressionAttributeValues": {":conversation_id": conversation_id},
+                "ProjectionExpression": "conversation_id, #ts",
+                "ExpressionAttributeNames": {"#ts": "timestamp"},
+            }
+            async with messages_table.batch_writer() as batch:
+                while True:
+                    response = await messages_table.query(**query)
+                    for item in response.get("Items") or []:
                         await batch.delete_item(
                             Key={
                                 "conversation_id": item["conversation_id"],
                                 "timestamp": item["timestamp"],
                             }
                         )
-
-            # Delete the conversation
-            conversations_table = await dynamodb.Table(self.conversations_table)
-
-            # First verify the conversation belongs to the user
-            conversation_response = await conversations_table.get_item(
-                Key={"conversation_id": conversation_id, "user_id": user_id}
-            )
-            if "Item" not in conversation_response:
-                return False
+                    last = response.get("LastEvaluatedKey")
+                    if not last:
+                        break
+                    query["ExclusiveStartKey"] = last
 
             await conversations_table.delete_item(
                 Key={"conversation_id": conversation_id, "user_id": user_id}

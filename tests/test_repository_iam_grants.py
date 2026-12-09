@@ -173,3 +173,19 @@ def test_conversation_delete_can_batch_delete_messages(template):
     service = (REPO_DIR.parent / "services" / "dynamodb_service.py").read_text()
     assert "messages_table.batch_writer()" in service
     assert _arn("MessagesTable") in _granted(template).get(BATCH_WRITE, [])
+
+
+# Batch-writers outside repositories/ (the scanner above only reads repos).
+SERVICE_BATCH_WRITE_TABLES = ("MessagesTable",)  # DynamoDBService.delete_conversation
+
+
+def test_batch_write_resources_are_exactly_the_batch_writers(template):
+    # Exact list, no duplicates: an extra table (e.g. UsersTable) or a
+    # repeated entry fails, not just a missing one.
+    granted = _granted(template).get(BATCH_WRITE, [])
+    expected = sorted(
+        {t for m, t in REPO_TABLES.items() if BATCH_WRITE in used_actions(m)}
+        | set(SERVICE_BATCH_WRITE_TABLES)
+    )
+    assert len(granted) == len(expected), f"duplicate or extra grant: {granted}"
+    assert sorted(r["Fn::GetAtt"][0] for r in granted) == expected
