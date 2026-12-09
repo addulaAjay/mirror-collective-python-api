@@ -24,7 +24,10 @@ deleted: an empty pool is refused, and --execute is refused when more than
 --max-orphan-ratio of the owners look deleted.
 
 Owners with only the ``~erased`` marker left were already erased and are not
-listed. The scans are eventually consistent; a just-deleted account may be
+listed. Owners with the marker whose Cognito user still exists are reported
+separately as "marked erased but login still live": their deletion stopped
+after the data was gated (the Cognito delete failed). They are never enqueued;
+finish the Cognito delete by hand. The scans are eventually consistent; a just-deleted account may be
 missed until the next run, and re-enqueueing an id is harmless (every
 erasure step is idempotent).
 
@@ -74,6 +77,10 @@ class Found:
     total_owners: int
     rows_per_table: Dict[str, int] = field(default_factory=dict)
     owners_per_table: Dict[str, int] = field(default_factory=dict)
+    # ~erased marker written but the Cognito user still exists: the account
+    # deletion stopped after gating the data (e.g. the Cognito delete failed).
+    # Reported only; the person can still sign in, so it needs a human.
+    marked_but_live: List[str] = field(default_factory=list)
 
     @property
     def orphan_ratio(self) -> float:
@@ -86,8 +93,13 @@ def _stage(value: str) -> str:
     return value
 
 
-def _scan_owners(table: Any, skip_marker: bool) -> Iterator[str]:
-    """Paginated scan projecting only the owner (and sort key), one id per row."""
+def _scan_owners(
+    table: Any, skip_marker: bool, markers: Optional[set] = None
+) -> Iterator[str]:
+    """Paginated scan projecting only the owner (and sort key), one id per row.
+
+    With skip_marker, ``~erased`` marker rows are not yielded; their owners
+    are added to ``markers`` when given."""
     names = {"#u": OWNER_ATTR}
     if skip_marker:
         names["#s"] = SORT_ATTR
@@ -99,7 +111,11 @@ def _scan_owners(table: Any, skip_marker: bool) -> Iterator[str]:
         page = table.scan(**kwargs)
         for item in page.get("Items") or []:
             owner = item.get(OWNER_ATTR)
-            if not owner or (skip_marker and item.get(SORT_ATTR) == ERASED_SK):
+            if not owner:
+                continue
+            if skip_marker and item.get(SORT_ATTR) == ERASED_SK:
+                if markers is not None:
+                    markers.add(str(owner))
                 continue
             yield str(owner)
         last = page.get("LastEvaluatedKey")
@@ -127,9 +143,10 @@ def live_subs(cognito: Any, pool_id: str) -> FrozenSet[str]:
 def find_orphans(dynamodb: Any, cognito: Any, *, stage: str, pool_id: str) -> Found:
     live = live_subs(cognito, pool_id)
     rows: Dict[str, Dict[str, int]] = defaultdict(dict)
+    markers: set = set()
     for key, skip_marker in TARGETS:
         table = dynamodb.Table(stage_name(key, stage))
-        for owner in _scan_owners(table, skip_marker):
+        for owner in _scan_owners(table, skip_marker, markers):
             rows[owner][key] = rows[owner].get(key, 0) + 1
     orphans = {o: dict(t) for o, t in sorted(rows.items()) if o not in live}
     rows_per_table: Dict[str, int] = defaultdict(int)
@@ -144,6 +161,7 @@ def find_orphans(dynamodb: Any, cognito: Any, *, stage: str, pool_id: str) -> Fo
         total_owners=len(rows),
         rows_per_table=dict(rows_per_table),
         owners_per_table=dict(owners_per_table),
+        marked_but_live=sorted(markers & live),
     )
 
 
@@ -160,6 +178,9 @@ def _report(found: Found, stage: str) -> None:
     for owner, tables in found.owners.items():
         detail = ", ".join(f"{k}={n}" for k, n in tables.items())
         print(f"  {owner}: {detail}")
+    print(f"marked erased but login still live: {len(found.marked_but_live)}")
+    for owner in found.marked_but_live:
+        print(f"  {owner} (finish the Cognito delete by hand; see ACCOUNT_ERASURE.md)")
 
 
 def _read_ids(path: str) -> List[str]:

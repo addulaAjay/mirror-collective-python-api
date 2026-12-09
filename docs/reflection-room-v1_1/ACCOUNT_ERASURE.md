@@ -31,8 +31,11 @@ loops, mirror moments, life anchors, conversations and messages.
    `AccountErasureRequester.request(user_id)`. Requested afterwards, a Lambda
    that died between the Cognito delete and the request left no marker and
    no job, and the client's retry failed on the missing Cognito user. Now a
-   retry requests the erasure again (idempotent) and treats Cognito's
-   `UserNotFoundException` as "already deleted". Trade-off: if Cognito then
+   retry requests the erasure again (idempotent). A Cognito
+   `UserNotFoundException` for the profile's email is double-checked by `sub`
+   (`ListUsers`, exact match): a login found that way is deleted; only if
+   none exists is it "already deleted". A failed lookup fails the request, so
+   a live login is never reported deleted. Trade-off: if Cognito then
    fails for another reason, the account survives with its Reflection Room
    data erased and gated (401); the user's retry of the deletion finishes it.
    The request:
@@ -79,3 +82,10 @@ loops, mirror moments, life anchors, conversations and messages.
   queue above (it never deletes itself, re-checks each id on a fresh scan,
   and refuses an empty pool or more than `--max-orphan-ratio` orphaned
   owners, which would mean the wrong `--user-pool-id`). Operator only.
+- **Half-deleted account** (data gated, login alive): the deletion wrote the
+  `~erased` marker and then the Cognito delete failed, and the user did not
+  retry. They can still sign in, but every Reflection Room call returns 401.
+  The finder lists these on every run as "marked erased but login still
+  live" and never enqueues them. Confirm with the user, then delete the
+  login by hand (Cognito console, or `aws cognito-idp admin-delete-user`)
+  and the profile row; the Reflection Room data is already erased.

@@ -294,3 +294,44 @@ def test_dry_run_with_an_ids_file_sends_nothing(tmp_path):
 
     assert _run(BASE + ["--ids-file", _ids_file(tmp_path, ["gone1"])], world) == 0
     assert world["sqs"].sent == []
+
+
+# ── half-deleted accounts (marker written, login still alive) ────────────
+
+
+def _half_deleted_world() -> Dict[str, Any]:
+    world = _world(live=("live1", "live2", "live3", "half1"))
+    # half1: erasure requested (marker written), then the Cognito delete
+    # failed, so the login is alive but Reflection Room returns 401.
+    world["dynamodb"].tables[_name("pattern-observations")] = ReadOnlyTable(
+        [
+            {"user_id": "half1", "sk": "~erased"},
+            {"user_id": "erased1", "sk": "~erased"},  # login gone: fully done
+            {"user_id": "live1", "sk": "src#a#obs#x"},
+        ]
+    )
+    return world
+
+
+def test_accounts_with_a_marker_and_a_live_login_are_found():
+    world = _half_deleted_world()
+    found = finder.find_orphans(
+        world["dynamodb"], world["cognito"], stage=STAGE, pool_id=POOL
+    )
+
+    assert found.marked_but_live == ["half1"]
+    assert "half1" not in found.owners  # never an erasure target
+
+
+def test_half_deleted_accounts_are_reported_and_never_enqueued(tmp_path, capsys):
+    world = _half_deleted_world()
+    ids = tmp_path / "ids.txt"
+    ids.write_text("half1\n")
+
+    code = _run(BASE + ["--ids-file", str(ids), "--execute", "--confirm", STAGE], world)
+
+    out = capsys.readouterr().out
+    assert "marked erased but login still live: 1" in out
+    assert "half1" in out
+    assert world["sqs"].sent == []
+    assert code == finder.EXIT_OK

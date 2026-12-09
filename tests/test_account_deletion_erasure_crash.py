@@ -12,7 +12,7 @@ These tests kill the request at each step and then retry.
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 import pytest
 
@@ -35,6 +35,9 @@ class World:
 
     def __init__(self) -> None:
         self.cognito_users: Set[str] = {EMAIL}
+        # Cognito's own record of which login belongs to which sub.
+        self.username_by_sub: Dict[str, str] = {USER_ID: EMAIL}
+        self.lookup_error: Optional[Exception] = None
         self.profiles: Set[str] = {USER_ID}
         self.erasures: List[str] = []
         self.calls: List[str] = []
@@ -62,6 +65,13 @@ class World:
         self.cognito_users.discard(email)
         self._maybe_die("after_cognito")
         return {}
+
+    async def find_username_by_sub(self, sub: str) -> Optional[str]:
+        self.calls.append("lookup")
+        if self.lookup_error:
+            raise self.lookup_error
+        name = self.username_by_sub.get(sub)
+        return name if name in self.cognito_users else None
 
     # users table
     async def get_user_profile(self, user_id: str) -> Any:
@@ -163,4 +173,34 @@ async def test_other_cognito_errors_still_fail_the_deletion(monkeypatch):
         await controller.delete_account(ACCESS_TOKEN_USER)
 
     # The login and the profile are intact; the retry finishes the job.
+    assert world.profiles == {USER_ID}
+
+
+async def test_login_with_a_different_username_is_found_by_sub(monkeypatch):
+    # The profile's email no longer matches the Cognito username (changed
+    # address, case drift). Deleting by email says "not found", but the login
+    # is alive: it must be found by sub and deleted, not reported as gone.
+    world = World()
+    world.cognito_users = {"old@example.com"}
+    world.username_by_sub = {USER_ID: "old@example.com"}
+
+    result = await _controller(world, monkeypatch).delete_account(ACCESS_TOKEN_USER)
+
+    assert result.success is True
+    assert not world.cognito_users, "the live login survived the deletion"
+    assert world.erasures == [USER_ID]
+
+
+async def test_not_found_by_email_and_lookup_fails_does_not_report_success(monkeypatch):
+    world = World()
+    world.cognito_users = {"old@example.com"}
+    world.username_by_sub = {USER_ID: "old@example.com"}
+    world.lookup_error = RuntimeError("cognito down")
+    controller = _controller(world, monkeypatch)
+
+    with pytest.raises(RuntimeError):
+        await controller.delete_account(ACCESS_TOKEN_USER)
+
+    # Not reported as deleted; the login and profile are kept for the retry.
+    assert world.cognito_users == {"old@example.com"}
     assert world.profiles == {USER_ID}

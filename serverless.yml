@@ -323,6 +323,9 @@ provider:
             - cognito-idp:AdminGetUser
             - cognito-idp:AdminInitiateAuth
             - cognito-idp:AdminDeleteUser
+            # Account deletion finds a login by sub when its username differs
+            # from the profile email (CognitoService.find_username_by_sub).
+            - cognito-idp:ListUsers
             # Logout (admin_user_global_sign_out) and soft delete
             # (admin_disable_user + admin_update_user_attributes) were never
             # granted; logout swallowed the AccessDenied, so tokens were not

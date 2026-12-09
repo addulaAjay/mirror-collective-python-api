@@ -400,10 +400,23 @@ class AuthController:
             await self.cognito_service.admin_delete_user(user_email)
             logger.info(f"Deleted user from Cognito: {mask_email(user_email)}")
         except UserNotFoundError:
-            logger.warning(
-                f"Cognito user {mask_email(user_email)} already deleted "
-                f"(retry of user_id={user_id}); finishing the deletion"
-            )
+            # Not found BY EMAIL does not prove the login is gone: the
+            # profile's email can differ from the Cognito username (changed
+            # address, case drift). Look the login up by sub; only if that
+            # also finds nothing is it really already deleted. A failed
+            # lookup propagates, so a live login is never reported deleted.
+            username = await self.cognito_service.find_username_by_sub(user_id)
+            if username:
+                await self.cognito_service.admin_delete_user(username)
+                logger.warning(
+                    f"Cognito username differed from profile email for "
+                    f"user_id={user_id}; deleted the login found by sub"
+                )
+            else:
+                logger.warning(
+                    f"Cognito user {mask_email(user_email)} already deleted "
+                    f"(retry of user_id={user_id}); finishing the deletion"
+                )
 
         # The profile second. By this point access is already gone, so a
         # failure here must NOT be reported as a failed deletion — the user

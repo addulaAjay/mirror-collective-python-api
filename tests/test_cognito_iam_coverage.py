@@ -16,7 +16,9 @@ SERVERLESS_YML = ROOT / "serverless.yml"
 
 # Matches calls and bare method references (`self.client.admin_get_user,` is
 # passed to an executor), anywhere in src/.
-_CALL = re.compile(r"\.((?:admin_[a-z_]+)|(?:describe_user_pool(?:_client)?))\b")
+_CALL = re.compile(
+    r"\.((?:admin_[a-z_]+)|(?:describe_user_pool(?:_client)?)|(?:list_users))\b"
+)
 
 
 def _to_action(method: str) -> str:
@@ -41,9 +43,11 @@ def _granted_actions() -> set:
 def test_the_scan_finds_the_known_admin_calls():
     # Guards the guard: if the regex stopped matching, the coverage test
     # below would pass vacuously.
-    assert {"cognito-idp:AdminGetUser", "cognito-idp:AdminDeleteUser"} <= (
-        _code_actions()
-    )
+    assert {
+        "cognito-idp:AdminGetUser",
+        "cognito-idp:AdminDeleteUser",
+        "cognito-idp:ListUsers",
+    } <= _code_actions()
 
 
 def test_every_cognito_admin_call_is_granted():
