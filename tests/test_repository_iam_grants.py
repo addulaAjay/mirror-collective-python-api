@@ -164,3 +164,12 @@ def test_batch_writes_are_granted_only_where_code_uses_them(template):
     )
     # Each table granted once, and only the tables whose code batch-writes.
     assert granted_tables == users
+
+
+def test_conversation_delete_can_batch_delete_messages(template):
+    # DynamoDBService.delete_conversation batch-deletes the conversation's
+    # messages. It lives outside repositories/, so the scanner above does not
+    # see it; without this grant the delete fails with AccessDenied in prod.
+    service = (REPO_DIR.parent / "services" / "dynamodb_service.py").read_text()
+    assert "messages_table.batch_writer()" in service
+    assert _arn("MessagesTable") in _granted(template).get(BATCH_WRITE, [])

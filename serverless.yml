@@ -229,13 +229,15 @@ provider:
                 - 'index/*'
         # batch_writer is BatchWriteItem (25 deletes per request). Granted
         # only on the tables whose code batch-writes: PatternObservationRepo's
-        # delete_source / erase_user (conversation and account deletion).
+        # delete_source / erase_user (conversation and account deletion), and
+        # DynamoDBService.delete_conversation's message delete.
         # tests/test_repository_iam_grants.py keeps this list exact.
         - Effect: Allow
           Action:
             - dynamodb:BatchWriteItem
           Resource:
             - Fn::GetAtt: [ PatternObservationsTable, Arn ]
+            - Fn::GetAtt: [ MessagesTable, Arn ]
         # Reflection Room V1.1 capture pipeline (handoff §2 stage 1). The api
         # function sends a saved chat turn's ids to the queue; the consumer's
         # receive/delete grants are added by Serverless for the sqs event.
