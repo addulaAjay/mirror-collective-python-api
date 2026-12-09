@@ -56,7 +56,8 @@ user-facing deletion; a conversation-scope failure is logged at ERROR as
 
 ## Turning it on
 
-Capture ships **off** on every stage. The switch is the SSM parameter
+Capture shipped **off** on every stage. Current setting (owner decision
+2026-12-08): `production-v2` = `all`, `staging` = `off`. The switch is the SSM parameter
 `/mirror-collective/<stage>/reflection-room/capture-mode`, not a Lambda
 environment variable (the environment is at its 4 KB limit). Values:
 

@@ -87,9 +87,12 @@ def test_dlq_depth_is_alarmed(resources):
     assert alarm["AlarmActions"] == [{"Ref": "OpsAlertTopic"}]
 
 
-def test_capture_ships_off_on_every_stage(template, resources):
+def test_capture_mode_per_stage(template, resources):
+    # Capture shipped off everywhere. Owner decision 2026-12-08: production-v2
+    # captures for all users. Staging stays off. Turning it off again is this
+    # value plus a deploy (CAPTURE_PIPELINE.md "durable kill switch").
     modes = template["custom"]["patternCapture"]["mode"]
-    assert modes and set(modes.values()) == {"off"}, modes
+    assert modes == {"staging": "off", "production-v2": "all"}, modes
     assert template["custom"]["patternCapture"]["modeForStage"] == (
         "${self:custom.patternCapture.mode.${self:provider.stage}, 'off'}"
     )
