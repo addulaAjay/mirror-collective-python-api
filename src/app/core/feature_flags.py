@@ -66,17 +66,15 @@ _DEFAULT_TESTER_IDS = frozenset(
 )
 
 
-# Echo Inbox pilot accounts, on top of the internal testers above.
-#
-# Stacey Finster, requested 2026-11-25. Three accounts across two addresses
+# Pilot accounts for Stacey Finster: three accounts across two addresses
 # (stacey.finster@healthyr.com, plus two under
 # stacey.finster@themirrorcollective.com from duplicate signups) — all listed
 # because whichever one she signs in with has to work.
 #
-# Deliberately NOT appended to _DEFAULT_TESTER_IDS: that list is shared with
-# Reflection Room, so adding her there would enable a second, unrelated
-# feature for her. Reflection Room is its own rollout decision.
-_ECHO_INBOX_PILOT_IDS = _DEFAULT_TESTER_IDS | frozenset(
+# Echo Inbox: requested 2026-11-25. Reflection Room: added 2026-12-10 so she
+# can test it from the 1.1.2 TestFlight build. Kept out of
+# _DEFAULT_TESTER_IDS so each feature's rollout stays its own decision.
+_STACEY_PILOT_IDS = frozenset(
     {
         "3458f438-b091-70e7-a9ee-e2d864d5f385",  # stacey.finster@healthyr.com
         "7498a438-30b1-70d2-1c7e-c2254dad2b9b",  # stacey.finster@themirrorcollective.com (Apr)
@@ -84,11 +82,16 @@ _ECHO_INBOX_PILOT_IDS = _DEFAULT_TESTER_IDS | frozenset(
     }
 )
 
+_ECHO_INBOX_PILOT_IDS = _DEFAULT_TESTER_IDS | _STACEY_PILOT_IDS
+
+_REFLECTION_ROOM_PILOT_IDS = _DEFAULT_TESTER_IDS | _STACEY_PILOT_IDS
+
 
 # Built-in allowlist per feature, used when neither env var is set. Features
 # absent here fall back to the shared internal-tester list.
 _FEATURE_DEFAULT_IDS = {
     "ECHO_INBOX": _ECHO_INBOX_PILOT_IDS,
+    "REFLECTION_ROOM": _REFLECTION_ROOM_PILOT_IDS,
 }
 
 
