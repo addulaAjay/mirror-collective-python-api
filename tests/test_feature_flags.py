@@ -121,8 +121,8 @@ class TestSharedTesterAllowlist:
         monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
         monkeypatch.delenv("ECHO_INBOX_TESTER_IDS", raising=False)
 
-        assert ff._tester_ids("REFLECTION_ROOM") == ff._DEFAULT_TESTER_IDS
-        # Echo Inbox additionally carries its own pilot accounts.
+        # Both features carry Stacey's pilot accounts on top of the internal list.
+        assert ff._tester_ids("REFLECTION_ROOM") == ff._REFLECTION_ROOM_PILOT_IDS
         assert ff._tester_ids("ECHO_INBOX") == ff._ECHO_INBOX_PILOT_IDS
 
     def test_an_empty_per_feature_list_falls_back_rather_than_locking_out(
@@ -219,13 +219,35 @@ class TestEchoInboxPilot:
         for uid in self._all():
             assert ff.echo_inbox_enabled_for(uid) is True, uid
 
-    def test_pilot_accounts_do_not_get_reflection_room(self, monkeypatch):
-        # The whole point of scoping: Echo Inbox only.
+    def test_pilot_accounts_also_get_reflection_room(self, monkeypatch):
+        # Reflection Room rollout decision 2026-12-10: Stacey tests it from
+        # the 1.1.2 TestFlight build, on whichever account she signs in with.
         monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
         monkeypatch.delenv("REFLECTION_ROOM_TESTER_IDS", raising=False)
 
         for uid in self._all():
-            assert ff.reflection_room_enabled_for(uid) is False, uid
+            assert ff.reflection_room_enabled_for(uid) is True, uid
+
+    def test_internal_testers_still_see_reflection_room(self, monkeypatch):
+        monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
+        monkeypatch.delenv("REFLECTION_ROOM_TESTER_IDS", raising=False)
+
+        for uid in ff._DEFAULT_TESTER_IDS:
+            assert ff.reflection_room_enabled_for(uid) is True, uid
+
+    def test_an_unrelated_user_still_does_not_get_reflection_room(self, monkeypatch):
+        monkeypatch.delenv("FEATURE_TESTER_IDS", raising=False)
+        monkeypatch.delenv("REFLECTION_ROOM_TESTER_IDS", raising=False)
+
+        assert ff.reflection_room_enabled_for("someone-else") is False
+
+    def test_reflection_room_env_override_still_wins(self, monkeypatch):
+        # REFLECTION_ROOM_TESTER_IDS stays authoritative, so access can be
+        # revoked from the console without a deploy.
+        monkeypatch.setenv("REFLECTION_ROOM_TESTER_IDS", "only-this-one")
+
+        assert ff.reflection_room_enabled_for(self.HEALTHYR) is False
+        assert ff.reflection_room_enabled_for("only-this-one") is True
 
     def test_internal_testers_still_see_the_echo_inbox(self, monkeypatch):
         # The pilot list extends the built-in one, it does not replace it.
