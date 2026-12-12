@@ -9,6 +9,7 @@ account can't be resurrected by a late result.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -398,3 +399,38 @@ async def test_unreadable_switch_keeps_the_pending_marker(tables, session, repo)
         await _processor(session, repo, _openai(), gate).process(msg)
     marker = await repo.get_source("u1", msg.observed_at, "m1", 1)
     assert marker is not None and marker.status == "pending"
+
+
+class _Collect(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.NOTSET)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+async def test_outcome_line_reaches_lambda_logs_when_root_is_warning(
+    tables, session, repo
+):
+    """The Lambda runtime leaves the root logger at WARNING. The per-record
+    outcome line is what CAPTURE_PIPELINE.md tells operators to look for
+    (``pattern capture processed: … status=stored``), so it must not be
+    filtered out by the root level."""
+    await _seed(tables)
+    root = logging.getLogger()
+    handler = _Collect()
+    old_level = root.level
+    root.setLevel(logging.WARNING)
+    root.addHandler(handler)
+    try:
+        await _processor(session, repo, _openai(_payload(OVERWHELM))).process(_msg())
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old_level)
+
+    assert "pattern capture processed: source=m1 v1 status=stored observations=1" in (
+        handler.lines
+    )
+    # Ids and counts only: the chat text is never logged.
+    assert not any(TEXT in line for line in handler.lines)
