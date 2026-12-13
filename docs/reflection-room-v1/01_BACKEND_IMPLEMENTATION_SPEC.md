@@ -1127,7 +1127,7 @@ If no active session exists, a new session row is created with `expires_at = nex
     "title": "Try a 2-min reset",
     "type": "breath",
     "duration_sec": 90,
-    "steps": ["Inhale for 4", "Exhale for 6", "Repeat three times"]
+    "steps": ["Inhale for 4.", "Exhale for 6.", "Repeat three more times."]
   },
   "rule_id": "pressure_loop_v1"
 }

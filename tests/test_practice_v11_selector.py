@@ -67,7 +67,7 @@ class TestConfig:
     def test_section_12_instruction_text_is_exact(self):
         p = CFG.catalog["breath_4_6"]
         assert (p.title, p.duration_sec) == ("Try a 2-min reset", 90)
-        assert p.steps == ("Inhale for 4", "Exhale for 6", "Repeat three times")
+        assert p.steps == ("Inhale for 4.", "Exhale for 6.", "Repeat three more times.")
         heart = CFG.catalog["heart_hand_breath"]
         assert heart.steps[-1] == "Whisper: 'I allow myself to soften'"
         assert CFG.catalog["timebox_10min"].duration_sec == 60
