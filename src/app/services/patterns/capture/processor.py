@@ -30,6 +30,10 @@ from .mode import CaptureGate
 from .source_reader import ChatSourceReader
 
 logger = logging.getLogger(__name__)
+# The Lambda runtime leaves the root logger at WARNING; without this the
+# per-record outcome line (CAPTURE_PIPELINE.md: "pattern capture processed:
+# ... status=stored") never reaches CloudWatch. Same as the jobs' loggers.
+logger.setLevel(logging.INFO)
 
 Status = Literal["stored", "replayed", "deleted", "skipped", "ignored"]
 
