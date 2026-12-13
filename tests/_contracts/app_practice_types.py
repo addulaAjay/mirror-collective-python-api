@@ -56,13 +56,23 @@ KNOWN_CODES: Tuple[str, ...] = (
     "cooldown_active",
     "no_eligible_practice",
     "invalid_quiz_answer",
+    # B7 practice codes (app practiceErrors.ts handles each).
+    "write_in_progress",
+    "family_not_in_snapshot",
+    "trend_mismatch",
+    "recommendation_not_found",
+    "recommendation_mismatch",
+    "completion_not_found",
+    "idempotency_conflict",
+    "idempotency_key_required",
+    "invalid_idempotency_key",
+    "idempotency_key_mismatch",
 )
 
 # config.ts REFLECTION_ROOM endpoints used by the practice client.
 ENDPOINTS: Dict[str, str] = {
     "RECOMMEND_PRACTICE": "/api/echo/recommend-practice",
     "PRACTICE_COMPLETE": "/api/practice/complete",
-    "PRACTICE_HELPFUL": "/api/practice/complete/{completion_id}/helpful",
     "PRACTICE_FEEDBACK": "/api/practice/completions/{completion_id}/feedback",
 }
 
