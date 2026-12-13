@@ -217,10 +217,16 @@ def test_no_eligible_practice_decodes(client, env):
     assert (err.code, err.next_eligible_at) == ("no_eligible_practice", None)
 
 
-def test_other_failures_decode_without_crashing(client, env):
+def test_missing_completion_decodes_to_its_code(client, env):
     r = _feedback(client, "cmp_missing", True)
     _assert_envelope(r.json())
     err = _app_unwrap(r.json())
+    assert isinstance(err, _AppError) and err.code == "completion_not_found"
+
+
+def test_unrecognised_codes_decode_to_unknown():
+    body = {"error": "some_future_code", "message": "x", "next_eligible_at": None}
+    err = _app_unwrap(body)
     assert isinstance(err, _AppError) and err.code == "unknown"
 
 
