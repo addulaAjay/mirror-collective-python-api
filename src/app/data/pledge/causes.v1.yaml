@@ -1,0 +1,49 @@
+# Mirror Pledge V2 cause catalog — the closed set of cause categories.
+#
+# Source: Figma Dev-Master, SECTION "V2" (8162:688), Component 7 (8162:2360)
+# for the seven icons; names and descriptions from the All Causes cards
+# (8162:689) and the cause-name labels of frame 8162:2089.
+#
+# cause_id matches the app's CauseIconType; icon is the Component 7 variant.
+# Figma has one-line descriptions for three causes only; the other four are
+# left empty until design/product supply copy.
+#
+# Only categories live here. The organisations a cycle supports are chosen
+# per cycle and stored on the pledge-cycles row with their agreement
+# reference — never add them to this file.
+version: 1
+causes:
+  - cause_id: women-children
+    icon: "women+child"
+    name: "Women + Children"
+    description: null
+  - cause_id: human-rights
+    icon: "human rights"
+    name: "Human Rights"
+    description: null
+  - cause_id: education
+    icon: education
+    name: "Education"
+    description: null
+  - cause_id: environment
+    icon: environmental
+    name: "Environment"
+    description: null
+  - cause_id: animal-welfare
+    icon: "animal welfare"
+    name: "Animal’s Welfare"
+    description: >-
+      Advocating for kindness, protection, and ethical treatment of animals
+      across all environments.
+  - cause_id: women-cancer
+    icon: "cancer ribbon"
+    name: "Women’s Cancer"
+    description: >-
+      Supporting research, early detection, and compassionate care to help
+      women navigate cancer.
+  - cause_id: mental-health
+    icon: mental
+    name: "Mental Health"
+    description: >-
+      Promoting awareness, reducing stigma, and expanding access to mental
+      health support.

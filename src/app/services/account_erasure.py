@@ -34,6 +34,8 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, Sequence
 from ..repositories.echo_loop_state_repo import EchoLoopStateRepo
 from ..repositories.pattern_observation_repo import PatternObservationRepo
 from ..repositories.pattern_snapshot_repo import PatternSnapshotRepo
+from ..repositories.pledge_cycle_repo import PledgeCycleRepo
+from ..repositories.pledge_vote_repo import PledgeVoteRepo
 from ..repositories.practice_completion_repo import PracticeCompletionRepo
 from ..repositories.practice_record_repo import PracticeRecordRepo
 from ..repositories.reflection_session_repo import ReflectionSessionRepo
@@ -79,8 +81,28 @@ class ErasureStep:
     run: Step
 
 
+def pledge_votes_step(
+    cycles: Optional[PledgeCycleRepo] = None, votes: Optional[PledgeVoteRepo] = None
+) -> Step:
+    """Delete the user's Mirror Pledge votes in every cycle.
+
+    Votes are keyed by cycle (PK ``cycle_id``, SK ``user_id``), so the step
+    walks every cycle id — test cycles included — and deletes the user's row
+    in each. Published tallies are anonymous aggregates on the cycle row and
+    stay as they are.
+    """
+    cycle_repo = cycles or PledgeCycleRepo()
+    vote_repo = votes or PledgeVoteRepo()
+
+    async def run(user_id: str) -> int:
+        cycle_ids = await cycle_repo.list_cycle_ids()
+        return await vote_repo.delete_for_user(user_id, cycle_ids)
+
+    return run
+
+
 def default_steps() -> Sequence[ErasureStep]:
-    """Every Reflection Room table keyed by the user.
+    """Every Reflection Room table keyed by the user, plus Mirror Pledge votes.
 
     Observations go first: ``erase_user`` (re)writes the ``~erased`` marker
     before deleting, so even a job whose request-path marker write failed
@@ -94,6 +116,7 @@ def default_steps() -> Sequence[ErasureStep]:
         ErasureStep("user_personalization", UserPersonalizationRepo().delete_for_user),
         ErasureStep("echo_loop_state", EchoLoopStateRepo().delete_for_user),
         ErasureStep("reflection_sessions", ReflectionSessionRepo().delete_for_user),
+        ErasureStep("pledge_votes", pledge_votes_step()),
     )
 
 

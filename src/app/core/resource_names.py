@@ -52,6 +52,9 @@ _PATTERNS: Mapping[str, str] = MappingProxyType(
             "{service}-user-personalization-{stage}"
         ),
         "DYNAMODB_LIFE_ANCHORS_TABLE": "{service}-life-anchors-{stage}",
+        # Mirror Pledge V2
+        "DYNAMODB_PLEDGE_CYCLES_TABLE": "{service}-pledge-cycles-{stage}",
+        "DYNAMODB_PLEDGE_VOTES_TABLE": "{service}-pledge-votes-{stage}",
         "SQS_PATTERN_CAPTURE_QUEUE": "{service}-pattern-capture-{stage}",
         "SQS_ACCOUNT_ERASURE_QUEUE": "{service}-account-erasure-{stage}",
         "ECHO_MEDIA_BUCKET": "mirror-collective-vault-storage-{stage}",

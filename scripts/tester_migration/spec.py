@@ -68,6 +68,11 @@ SKIPPED_TABLES: Mapping[str, str] = {
     "DYNAMODB_SUBSCRIPTION_EVENTS_TABLE": "history of the skipped subscriptions",
     "DYNAMODB_IDEMPOTENCY_TABLE": "24 h request-replay cache, not user data",
     "DYNAMODB_QUIZ_QUESTIONS_TABLE": "not user data; unused (quiz is bundled)",
+    "DYNAMODB_PLEDGE_CYCLES_TABLE": "operator-managed per stage, not user data",
+    "DYNAMODB_PLEDGE_VOTES_TABLE": (
+        "votes belong to production cycles, which do not exist in staging; "
+        "keyed by cycle_id, not user_id"
+    ),
 }
 
 # echoes/ = echo media, profiles/ = recipient pictures, user_profiles/ = own
