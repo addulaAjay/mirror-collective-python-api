@@ -73,7 +73,6 @@ KNOWN_CODES: Tuple[str, ...] = (
 ENDPOINTS: Dict[str, str] = {
     "RECOMMEND_PRACTICE": "/api/echo/recommend-practice",
     "PRACTICE_COMPLETE": "/api/practice/complete",
-    "PRACTICE_FEEDBACK": "/api/practice/completions/{completion_id}/feedback",
 }
 
 # The app's ErrorEnvelope fields (client.ts).
