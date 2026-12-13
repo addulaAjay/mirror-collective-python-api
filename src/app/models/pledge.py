@@ -3,8 +3,11 @@
 ``pledge-cycles`` (PK ``cycle_id``) holds one row per quarter: its vote
 window, a snapshot of the candidate causes with their partner and the
 partner-agreement reference, and — written only when results are published
-— the winner and the tallies. Donation amount and status are entered by an
-operator once the money has moved.
+— the winner and the tallies. The donation record (amount, status, the date
+it was sent, and whether the partner's receipt is in) is entered by an
+operator once the money has moved. ``donation_sent_at`` and
+``donation_receipt_status`` arrived in pledge-1.1; rows written before then
+simply lack them.
 
 ``pledge-votes`` (PK ``cycle_id``, SK ``user_id``) holds one row per user
 per cycle. Its key *is* the one-vote rule: a conditional put on it cannot
@@ -27,6 +30,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 TEST_CYCLE_PREFIX = "test-"
 DONATION_STATUSES = ("pending", "completed")
+RECEIPT_STATUSES = ("pending", "received")
 
 _CAUSE_ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
@@ -89,6 +93,10 @@ class PledgeCycle:
     tallies: Optional[Mapping[str, int]] = None
     donation_amount_cents: Optional[int] = None
     donation_status: Optional[str] = None
+    # UTC ISO-8601; only on a completed donation.
+    donation_sent_at: Optional[str] = None
+    # "pending" | "received"; only once a donation is recorded.
+    donation_receipt_status: Optional[str] = None
     # None means "derive from the id"; an explicit value must agree with it.
     is_test: Optional[bool] = None
     created_at: str = field(default_factory=utc_now_iso)
@@ -128,6 +136,9 @@ class PledgeCycle:
             object.__setattr__(self, "tallies", dict(self.tallies))
 
         validate_donation(self.donation_amount_cents, self.donation_status, True)
+        validate_donation_record(
+            self.donation_status, self.donation_sent_at, self.donation_receipt_status
+        )
 
     @property
     def candidate_ids(self) -> Tuple[str, ...]:
@@ -152,6 +163,8 @@ class PledgeCycle:
             "tallies": dict(self.tallies) if self.tallies is not None else None,
             "donation_amount_cents": self.donation_amount_cents,
             "donation_status": self.donation_status,
+            "donation_sent_at": self.donation_sent_at,
+            "donation_receipt_status": self.donation_receipt_status,
         }
         item.update({k: v for k, v in optional.items() if v is not None})
         return item
@@ -173,6 +186,8 @@ class PledgeCycle:
             tallies={k: int(v) for k, v in tallies.items()} if tallies else tallies,
             donation_amount_cents=item.get("donation_amount_cents"),
             donation_status=item.get("donation_status"),
+            donation_sent_at=item.get("donation_sent_at"),
+            donation_receipt_status=item.get("donation_receipt_status"),
             is_test=item.get("is_test"),
             created_at=item.get("created_at") or utc_now_iso(),
             updated_at=item.get("updated_at") or utc_now_iso(),
@@ -196,6 +211,34 @@ def validate_donation(
         or amount_cents < 0
     ):
         raise ValueError("donation_amount_cents must be a non-negative integer")
+
+
+def validate_donation_record(
+    status: Optional[str], sent_at: Optional[str], receipt_status: Optional[str]
+) -> None:
+    """The date sent exists only for a completed donation; a receipt status
+    only once a donation is recorded. Shared with ``update_donation``."""
+    if sent_at is not None:
+        if status != "completed":
+            raise ValueError("donation_sent_at is only set on a completed donation")
+        _require_utc_timestamp(sent_at, "donation_sent_at")
+    if receipt_status is not None:
+        if status is None:
+            raise ValueError("donation_receipt_status needs a recorded donation")
+        if receipt_status not in RECEIPT_STATUSES:
+            raise ValueError(
+                f"donation_receipt_status must be one of {RECEIPT_STATUSES}"
+            )
+
+
+def _require_utc_timestamp(value: Any, name: str) -> None:
+    _require(value, name)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{name} is not an ISO-8601 timestamp: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"{name} has no UTC offset: {value!r}")
 
 
 @dataclass(frozen=True)

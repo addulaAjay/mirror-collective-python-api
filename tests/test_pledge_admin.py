@@ -6,6 +6,8 @@ donation computation and cycle construction.
 
 from __future__ import annotations
 
+from typing import Any, Dict
+
 import pytest
 
 from scripts.pledge_admin import (
@@ -16,9 +18,10 @@ from scripts.pledge_admin import (
     local_to_utc_iso,
     parse_args,
     parse_candidate,
+    plan_donation,
     tally_votes,
 )
-from src.app.models.pledge import PledgeVote
+from src.app.models.pledge import PledgeCandidate, PledgeCycle, PledgeVote
 
 CANDIDATES = ("mental-health", "animal-welfare", "women-cancer")
 CLOSES = "2027-01-22T05:00:00Z"
@@ -224,3 +227,146 @@ def test_cli_is_dry_run_by_default():
     assert args.apply is False
     args = parse_args(["--stage", "staging", "--apply", "list"])
     assert args.apply is True
+
+
+# ── set-donation: date sent and receipt status (pledge-1.1) ────────────────
+
+
+def _published_cycle(**overrides: Any) -> PledgeCycle:
+    fields: Dict[str, Any] = dict(
+        cycle_id="2027-Q1",
+        label="Q1 2027",
+        vote_opens_at="2027-01-01T05:00:00Z",
+        vote_closes_at=CLOSES,
+        candidates=tuple(
+            PledgeCandidate(c, f"Partner {c}", f"agr-{c}") for c in CANDIDATES
+        ),
+        results_published_at="2027-01-22T07:00:00Z",
+        winner_cause_id="animal-welfare",
+        tallies={"animal-welfare": 2},
+    )
+    fields.update(overrides)
+    return PledgeCycle(**fields)
+
+
+def test_set_donation_args():
+    args = parse_args(
+        [
+            "--stage",
+            "staging",
+            "set-donation",
+            "2027-Q1",
+            "--amount-cents",
+            "88200",
+            "--status",
+            "completed",
+            "--sent-at",
+            "2027-02-10 12:00",
+            "--receipt-status",
+            "received",
+        ]
+    )
+    assert args.apply is False  # still a dry run by default
+    assert args.sent_at == "2027-02-10 12:00"
+    assert args.receipt_status == "received"
+
+
+def test_set_donation_args_are_optional():
+    args = parse_args(
+        [
+            "--stage",
+            "staging",
+            "set-donation",
+            "2027-Q1",
+            "--amount-cents",
+            "1",
+            "--status",
+            "pending",
+        ]
+    )
+    assert args.sent_at is None
+    assert args.receipt_status is None
+
+
+def test_set_donation_rejects_an_unknown_receipt_status():
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                "--stage",
+                "staging",
+                "set-donation",
+                "2027-Q1",
+                "--amount-cents",
+                "1",
+                "--status",
+                "completed",
+                "--receipt-status",
+                "lost",
+            ]
+        )
+
+
+def test_set_donation_help_names_net_subscription_revenue(capsys):
+    with pytest.raises(SystemExit):
+        parse_args(["--stage", "staging", "set-donation", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "2% of net subscription revenue attributable to the quarter" in text
+
+
+def test_plan_donation_converts_sent_at_from_new_york_to_utc():
+    plan = plan_donation(
+        _published_cycle(), 88200, "completed", "2027-02-10 12:00", "received"
+    )
+    assert plan == {
+        "donation_amount_cents": 88200,
+        "donation_status": "completed",
+        "donation_sent_at": "2027-02-10T17:00:00Z",
+        "donation_receipt_status": "received",
+    }
+
+
+def test_plan_donation_keeps_recorded_sent_at_and_receipt_when_not_given():
+    current = _published_cycle(
+        donation_amount_cents=88200,
+        donation_status="completed",
+        donation_sent_at="2027-02-10T17:00:00Z",
+        donation_receipt_status="pending",
+    )
+    plan = plan_donation(current, 88200, "completed", None, "received")
+    assert plan["donation_sent_at"] == "2027-02-10T17:00:00Z"
+    assert plan["donation_receipt_status"] == "received"
+    plan = plan_donation(current, 88200, "completed", None, None)
+    assert plan["donation_receipt_status"] == "pending"
+
+
+def test_plan_donation_drops_sent_at_when_going_back_to_pending():
+    current = _published_cycle(
+        donation_amount_cents=88200,
+        donation_status="completed",
+        donation_sent_at="2027-02-10T17:00:00Z",
+    )
+    plan = plan_donation(current, 88200, "pending", None, None)
+    assert plan["donation_sent_at"] is None
+
+
+def test_plan_donation_refuses_sent_at_on_a_pending_donation():
+    with pytest.raises(AdminError):
+        plan_donation(_published_cycle(), 1, "pending", "2027-02-10 12:00", None)
+
+
+def test_plan_donation_refuses_a_malformed_sent_at():
+    with pytest.raises(AdminError):
+        plan_donation(_published_cycle(), 1, "completed", "Feb 10", None)
+
+
+def test_plan_donation_needs_published_results():
+    with pytest.raises(AdminError):
+        plan_donation(
+            _published_cycle(
+                results_published_at=None, winner_cause_id=None, tallies=None
+            ),
+            1,
+            "pending",
+            None,
+            None,
+        )

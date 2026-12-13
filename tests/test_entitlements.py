@@ -628,3 +628,159 @@ async def test_is_entitled_true_for_a_current_paid_subscription():
         ),
     ):
         assert await ent.is_entitled("u1") is True
+
+
+# ── is_paid_member: Mirror Pledge voting (pledge-1.1) ────────────────────────
+# Voting is for ACTIVE PAID members only. Unlike is_entitled (Echo Vault),
+# a trial — our in-app trial or a StoreKit intro/free-trial period — is not
+# eligible, and neither is a lapsed paid subscription.
+
+
+def _member(tier="core", status="active", trial_delta=None):
+    return SimpleNamespace(
+        user_id="u1",
+        subscription_tier=tier,
+        subscription_status=status,
+        trial_expires_at=_iso(trial_delta) if trial_delta is not None else None,
+        primary_subscription_id="sub-1",
+    )
+
+
+def _sub(
+    sub_id="sub-1",
+    status="active",
+    auto_renew=True,
+    expiry_delta=timedelta(days=20),
+    in_trial=False,
+    sub_type="core",
+):
+    item = {
+        "subscription_id": sub_id,
+        "subscription_type": sub_type,
+        "status": status,
+        "auto_renew_enabled": auto_renew,
+        "is_in_trial": in_trial,
+    }
+    if expiry_delta is not None:
+        item["expiry_date"] = _iso(expiry_delta)
+    return item
+
+
+async def _paid(profile, subs=None, query_error=None) -> bool:
+    query = AsyncMock(return_value=subs or [], side_effect=query_error)
+    with (
+        patch.object(
+            ent._dynamodb, "get_user_profile", AsyncMock(return_value=profile)
+        ),
+        patch.object(ent._dynamodb, "query_items", query),
+    ):
+        return await ent.is_paid_member("u1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["core", "core_plus"])
+async def test_paid_member_with_a_current_subscription(tier):
+    assert await _paid(_member(tier=tier), [_sub()]) is True
+
+
+@pytest.mark.asyncio
+async def test_in_app_trial_is_not_a_paid_member():
+    profile = _member(tier="trial", status="trial", trial_delta=timedelta(days=3))
+    assert await _paid(profile, [_sub()]) is False
+    # ...even though Echo Vault still lets them in.
+    with patch.object(
+        ent._dynamodb, "get_user_profile", AsyncMock(return_value=profile)
+    ):
+        assert await ent.is_entitled("u1") is True
+
+
+@pytest.mark.asyncio
+async def test_trial_with_storage_add_on_is_not_a_paid_member():
+    # recompute_entitlement: trial + add-on reads core_plus; status says trial.
+    profile = _member(tier="core_plus", status="trial", trial_delta=timedelta(days=3))
+    assert await _paid(profile, [_sub()]) is False
+
+
+@pytest.mark.asyncio
+async def test_storekit_intro_trial_is_not_a_paid_member():
+    # A live record still in its introductory/free-trial period.
+    assert await _paid(_member(), [_sub(in_trial=True)]) is False
+
+
+@pytest.mark.asyncio
+async def test_converted_trial_is_a_paid_member():
+    subs = [
+        _sub(
+            "old",
+            in_trial=True,
+            expiry_delta=timedelta(days=-30),
+            auto_renew=False,
+            status="expired",
+        ),
+        _sub("new"),
+    ]
+    assert await _paid(_member(), subs) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tier,status",
+    [
+        ("free", "expired"),
+        ("free", "none"),
+        (None, None),
+        ("core", "expired"),
+        ("core", "trial_expired"),
+    ],
+)
+async def test_non_paid_profiles(tier, status):
+    assert await _paid(_member(tier=tier, status=status), [_sub()]) is False
+
+
+@pytest.mark.asyncio
+async def test_no_profile_is_not_a_paid_member():
+    assert await _paid(None) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["expired", "cancelled", "refunded"])
+async def test_lapsed_paid_subscription_is_not_a_paid_member(status):
+    subs = [_sub(status=status, auto_renew=False, expiry_delta=timedelta(days=-1))]
+    assert await _paid(_member(), subs) is False
+
+
+@pytest.mark.asyncio
+async def test_active_autorenew_with_stale_expiry_is_a_paid_member():
+    # A late renewal webhook is not a lapse (the Echo Vault rule).
+    subs = [_sub(expiry_delta=timedelta(days=-3))]
+    assert await _paid(_member(), subs) is True
+
+
+@pytest.mark.asyncio
+async def test_storage_add_on_alone_does_not_make_a_paid_member_live():
+    subs = [
+        _sub(
+            "core-1",
+            status="expired",
+            auto_renew=False,
+            expiry_delta=timedelta(days=-1),
+        ),
+        _sub("storage-1", sub_type="storage"),
+    ]
+    assert await _paid(_member(tier="core_plus"), subs) is False
+
+
+@pytest.mark.asyncio
+async def test_paid_member_trusts_the_profile_without_subscription_records():
+    assert await _paid(_member(), []) is True
+
+
+@pytest.mark.asyncio
+async def test_paid_member_trusts_the_profile_when_expiry_is_unknown():
+    subs = [_sub(auto_renew=False, expiry_delta=None)]
+    assert await _paid(_member(), subs) is True
+
+
+@pytest.mark.asyncio
+async def test_paid_member_fails_open_on_a_subscription_read_error():
+    assert await _paid(_member(), query_error=RuntimeError("ddb down")) is True

@@ -1,4 +1,4 @@
-"""Mirror Pledge phase, derived at read time (contract pledge-1.0).
+"""Mirror Pledge phase, derived at read time (contract pledge-1.0, unchanged in 1.1).
 
 There is no stored status and no cron: the phase of a cycle is a function of
 its timestamps and the server clock (UTC).
@@ -72,10 +72,10 @@ def latest_cycle(cycles: Sequence[PledgeCycle]) -> Optional[PledgeCycle]:
     return max(cycles, key=_order_key) if cycles else None
 
 
-def latest_published(cycles: Sequence[PledgeCycle]) -> Optional[PledgeCycle]:
-    """The most recent cycle whose results are published."""
+def published_newest_first(cycles: Sequence[PledgeCycle]) -> List[PledgeCycle]:
+    """Every cycle whose results are published, latest first (the ledger)."""
     done = [c for c in cycles if c.results_published_at is not None]
-    return max(done, key=_order_key) if done else None
+    return sorted(done, key=_order_key, reverse=True)
 
 
 def visible_cycles(cycles: Sequence[PledgeCycle], is_tester: bool) -> List[PledgeCycle]:

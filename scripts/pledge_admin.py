@@ -23,11 +23,17 @@ America/New_York and stored in UTC.
         [--winner mental-health]   # required only to break a tie
         [--apply]
 
-    # donation: 2% of the quarter's subscription revenue, or an explicit amount
+    # donation pool: 2% of net subscription revenue attributable to the
+    # quarter (admin-entered), or an explicit amount
     python -m scripts.pledge_admin --stage staging set-donation 2027-Q1 \\
         --revenue-cents 4410000 --status pending [--apply]
+    # once sent: the date it went out (America/New_York) and the receipt
     python -m scripts.pledge_admin --stage staging set-donation 2027-Q1 \\
-        --amount-cents 88200 --status completed [--apply]
+        --amount-cents 88200 --status completed \\
+        --sent-at "2027-02-10 12:00" --receipt-status pending [--apply]
+    # later, when the partner's receipt arrives (date sent is kept)
+    python -m scripts.pledge_admin --stage staging set-donation 2027-Q1 \\
+        --amount-cents 88200 --status completed --receipt-status received [--apply]
 
     # recount at any time (read-only; compares with the published tallies)
     python -m scripts.pledge_admin --stage staging recount 2027-Q1
@@ -39,7 +45,9 @@ Rules enforced here (the repo enforces the rest):
   * a tie at the top is refused unless ``--winner`` names a tied leader; a
     clear winner cannot be overridden; zero votes is refused outright;
   * only votes with created_at < vote_closes_at count;
-  * results publish once, and only after the vote window has closed.
+  * results publish once, and only after the vote window has closed;
+  * a date sent only on a completed donation; going back to pending drops
+    it. A date sent or receipt status not given is kept from the row.
 
 Exit codes: 0 ok, 1 refused or failed.
 """
@@ -52,12 +60,13 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from scripts.tester_migration.spec import stage_name
 from src.app.models.pledge import (
     DONATION_STATUSES,
+    RECEIPT_STATUSES,
     TEST_CYCLE_PREFIX,
     PledgeCandidate,
     PledgeCycle,
@@ -170,8 +179,8 @@ def donation_amount(
     revenue_cents: Optional[int], amount_cents: Optional[int]
 ) -> Tuple[int, str]:
     """(amount in cents, human explanation). Exactly one source is allowed:
-    2% of the quarter's subscription revenue (rounded half up to the cent),
-    or an explicit amount."""
+    2% of net subscription revenue attributable to the quarter (rounded half
+    up to the cent), or an explicit amount."""
     if (revenue_cents is None) == (amount_cents is None):
         raise AdminError("give exactly one of --revenue-cents or --amount-cents")
     if revenue_cents is not None:
@@ -179,7 +188,8 @@ def donation_amount(
             raise AdminError("--revenue-cents must be >= 0")
         amount = (revenue_cents * CONTRIBUTION_PERCENT + 50) // 100
         return amount, (
-            f"{CONTRIBUTION_PERCENT}% of revenue {revenue_cents} cents "
+            f"{CONTRIBUTION_PERCENT}% of net subscription revenue "
+            f"{revenue_cents} cents "
             f"= {revenue_cents} * {CONTRIBUTION_PERCENT} / 100 "
             f"= {amount} cents (${amount / 100:,.2f})"
         )
@@ -187,8 +197,48 @@ def donation_amount(
         raise AdminError("--amount-cents must be >= 0")
     return amount_cents, (
         f"explicit amount {amount_cents} cents (${amount_cents / 100:,.2f}); "
-        f"it should equal {CONTRIBUTION_PERCENT}% of the quarter's revenue"
+        f"it should equal {CONTRIBUTION_PERCENT}% of net subscription revenue "
+        "attributable to the quarter"
     )
+
+
+def plan_donation(
+    current: PledgeCycle,
+    amount_cents: int,
+    status: str,
+    sent_at_local: Optional[str],
+    receipt_status: Optional[str],
+) -> Dict[str, Any]:
+    """The donation record to write, validated against the cycle.
+
+    ``sent_at_local`` is America/New_York and stored in UTC. A date sent or
+    receipt status not given is carried over from the row, except that a
+    date sent is dropped when the status is no longer completed.
+    """
+    if current.results_published_at is None:
+        raise AdminError(f"{current.cycle_id} has no published results yet")
+    if sent_at_local is not None:
+        if status != "completed":
+            raise AdminError("--sent-at needs --status completed")
+        sent_at: Optional[str] = local_to_utc_iso(sent_at_local)
+    else:
+        sent_at = current.donation_sent_at if status == "completed" else None
+    receipt = (
+        receipt_status
+        if receipt_status is not None
+        else current.donation_receipt_status
+    )
+    record: Dict[str, Any] = {
+        "donation_amount_cents": amount_cents,
+        "donation_status": status,
+        "donation_sent_at": sent_at,
+        "donation_receipt_status": receipt,
+    }
+    try:
+        current.with_changes(**record)
+    except ValueError as exc:
+        raise AdminError(str(exc)) from exc
+    return record
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -219,11 +269,27 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     close.add_argument("cycle_id")
     close.add_argument("--winner", help="break a tie between tied leaders")
 
-    donation = sub.add_parser("set-donation", help="record the donation")
+    donation = sub.add_parser(
+        "set-donation",
+        help="record the donation",
+        description=(
+            "Record a quarter's donation. The pool is 2% of net subscription "
+            "revenue attributable to the quarter, entered by an admin."
+        ),
+    )
     donation.add_argument("cycle_id")
-    donation.add_argument("--revenue-cents", type=int)
-    donation.add_argument("--amount-cents", type=int)
+    donation.add_argument(
+        "--revenue-cents",
+        type=int,
+        help="net subscription revenue attributable to the quarter; 2%% is donated",
+    )
+    donation.add_argument("--amount-cents", type=int, help="explicit amount")
     donation.add_argument("--status", required=True, choices=DONATION_STATUSES)
+    donation.add_argument(
+        "--sent-at",
+        help="date/time the donation was sent, America/New_York (completed only)",
+    )
+    donation.add_argument("--receipt-status", choices=RECEIPT_STATUSES)
 
     recount = sub.add_parser("recount", help="recount votes (read-only)")
     recount.add_argument("cycle_id")
@@ -280,6 +346,8 @@ async def run(args: argparse.Namespace) -> None:
                 f"{c.cycle_id}\t{c.label}\t{c.vote_opens_at} -> {c.vote_closes_at}"
                 f"\tpublished={published}\twinner={c.winner_cause_id or '-'}"
                 f"\tdonation={c.donation_status or '-'}:{c.donation_amount_cents}"
+                f"\tsent={c.donation_sent_at or '-'}"
+                f"\treceipt={c.donation_receipt_status or '-'}"
             )
         return
 
@@ -328,11 +396,18 @@ async def run(args: argparse.Namespace) -> None:
         amount, explanation = donation_amount(args.revenue_cents, args.amount_cents)
         print(explanation)
         cycle = await _require(cycles, args.cycle_id)
-        if cycle.results_published_at is None:
-            raise AdminError(f"{cycle.cycle_id} has no published results yet")
-        _print({"donation_amount_cents": amount, "donation_status": args.status})
+        record = plan_donation(
+            cycle, amount, args.status, args.sent_at, args.receipt_status
+        )
+        _print(record)
         if _check_write(args):
-            await cycles.update_donation(cycle.cycle_id, amount, args.status)
+            await cycles.update_donation(
+                cycle.cycle_id,
+                amount,
+                args.status,
+                sent_at=record["donation_sent_at"],
+                receipt_status=record["donation_receipt_status"],
+            )
             print(f"donation recorded for {cycle.cycle_id}")
         return
 

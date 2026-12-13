@@ -16,6 +16,7 @@ from src.app.services.pledge.phase import (
     derive_phase,
     latest_cycle,
     parse_utc,
+    published_newest_first,
     visible_cycles,
     vote_window_error,
 )
@@ -122,3 +123,20 @@ def test_testers_see_test_cycles_only_while_no_real_cycle_exists():
     assert visible_cycles([test], is_tester=True) == [test]
     assert visible_cycles([test, real], is_tester=True) == [real]
     assert visible_cycles([test, real], is_tester=False) == [real]
+
+
+def test_published_newest_first_orders_by_open_time_and_skips_unpublished():
+    def quarter(cycle_id, opens, closes, published=True):
+        extra = (
+            {"results_published_at": closes, "winner_cause_id": "mental-health"}
+            if published
+            else {}
+        )
+        return _cycle(cycle_id, vote_opens_at=opens, vote_closes_at=closes, **extra)
+
+    q4 = quarter("2026-Q4", "2026-10-01T04:00:00Z", "2026-10-22T04:00:00Z")
+    q1 = quarter("2027-Q1", OPENS, CLOSES)
+    q2 = quarter("2027-Q2", "2027-04-01T04:00:00Z", "2027-04-22T04:00:00Z", False)
+    assert published_newest_first([q1, q2, q4]) == [q1, q4]
+    assert published_newest_first([q2]) == []
+    assert published_newest_first([]) == []

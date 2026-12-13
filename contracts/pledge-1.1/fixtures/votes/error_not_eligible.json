@@ -1,0 +1,7 @@
+{
+  "status": 403,
+  "body": {
+    "error": "not_eligible",
+    "message": "Voting is open to active paid members"
+  }
+}

@@ -1,4 +1,4 @@
-"""Mirror Pledge routes, contract pledge-1.0 (B2).
+"""Mirror Pledge routes, contract pledge-1.1 (B2, B3).
 
 GET /api/pledge/state and POST /api/pledge/cycles/{cycle_id}/votes through
 the real service and repos over fake DynamoDB. The entitlement check and the
@@ -67,7 +67,12 @@ LATEST_KEYS = {
     "partner_name",
     "amount_cents",
     "status",
+    "sent_at",
+    "receipt_status",
 }
+# Each ledger.history item has the same shape as ledger.latest.
+ENTRY_KEYS = LATEST_KEYS
+LEDGER_KEYS = {"total_donated_cents", "latest", "history"}
 
 
 def _iso(dt: datetime) -> str:
@@ -123,12 +128,18 @@ class _User:
 
 
 class _Entitlement:
+    """Stand-in for entitlements.is_paid_member. ``delegate`` routes the call
+    to a real predicate instead (the trial fixture uses the real rule)."""
+
     def __init__(self) -> None:
         self.entitled = True
         self.calls = 0
+        self.delegate: Optional[Any] = None
 
     async def __call__(self, user_id: str) -> bool:
         self.calls += 1
+        if self.delegate is not None:
+            return await self.delegate(user_id)
         return self.entitled
 
 
@@ -150,7 +161,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
         cycles=cycles,
         votes=votes,
         catalog=load_cause_catalog(),
-        is_entitled=entitlement,
+        is_eligible=entitlement,
         is_tester=ff.is_mirror_pledge_tester,
     )
     return {
@@ -202,13 +213,13 @@ def test_state_no_cycle(client):
     assert r.status_code == 200
     body = r.json()
     assert set(body) == STATE_KEYS
-    assert body["contract_version"] == "pledge-1.0"
+    assert body["contract_version"] == "pledge-1.1"
     assert body["contribution_percent"] == 2
     assert body["phase"] == "no_cycle"
     assert body["cycle"] is None
     assert body["my_vote"] is None
     assert body["eligible_to_vote"] is True
-    assert body["ledger"] == {"total_donated_cents": 0, "latest": None}
+    assert body["ledger"] == {"total_donated_cents": 0, "latest": None, "history": []}
 
 
 @pytest.mark.parametrize(
@@ -276,7 +287,10 @@ def test_state_results(client, env):
         "partner_name": "Best Friends Animal Society",
         "amount_cents": None,
         "status": "pending",
+        "sent_at": None,
+        "receipt_status": None,
     }
+    assert body["ledger"]["history"] == [body["ledger"]["latest"]]
     assert body["ledger"]["total_donated_cents"] == 0
 
 
@@ -360,6 +374,129 @@ def test_state_not_eligible(client, env):
     body = client.get(STATE).json()
     assert body["phase"] == "voting_open"
     assert body["eligible_to_vote"] is False
+
+
+# ── ledger history (pledge-1.1) ─────────────────────────────────────────────
+
+Q1_SENT_AT = "2027-02-10T17:00:00Z"
+
+
+def _quarter(cycle_id: str, label: str, opens: str, closes: str, **kw: Any):
+    return make_cycle(
+        cycle_id, label=label, vote_opens_at=opens, vote_closes_at=closes, **kw
+    )
+
+
+def _year_of_cycles(prefix: str = "") -> list:
+    q4 = _quarter(
+        f"{prefix}2026-Q4",
+        "Q4 2026",
+        "2026-10-01T04:00:00Z",
+        "2026-10-22T04:00:00Z",
+        results_published_at="2026-10-23T00:00:00Z",
+        winner_cause_id="mental-health",
+        donation_amount_cents=60_000,
+        donation_status="completed",
+    )
+    q1 = published(
+        f"{prefix}2027-Q1",
+        donation_amount_cents=120_000,
+        donation_status="completed",
+        donation_sent_at=Q1_SENT_AT,
+        donation_receipt_status="received",
+    )
+    q2 = _quarter(
+        f"{prefix}2027-Q2", "Q2 2027", "2027-04-01T04:00:00Z", "2027-04-22T04:00:00Z"
+    )
+    return [q4, q1, q2]
+
+
+def test_completed_donation_entry_carries_sent_at_and_receipt(client, env):
+    seed(
+        env,
+        published(
+            donation_amount_cents=120_000,
+            donation_status="completed",
+            donation_sent_at=Q1_SENT_AT,
+            donation_receipt_status="received",
+        ),
+    )
+    env["clock"].now = CLOSES + timedelta(days=30)
+    latest = client.get(STATE).json()["ledger"]["latest"]
+    assert set(latest) == ENTRY_KEYS
+    assert latest["status"] == "completed"
+    assert latest["amount_cents"] == 120_000
+    assert latest["sent_at"] == Q1_SENT_AT
+    assert latest["receipt_status"] == "received"
+
+
+def test_pending_donation_entry_hides_amount_and_sent_at(client, env):
+    seed(
+        env,
+        published(
+            donation_amount_cents=60_000,
+            donation_status="pending",
+            donation_receipt_status="pending",
+        ),
+    )
+    env["clock"].now = CLOSES + timedelta(days=1)
+    latest = client.get(STATE).json()["ledger"]["latest"]
+    assert latest["amount_cents"] is None
+    assert latest["sent_at"] is None
+    assert latest["receipt_status"] == "pending"
+
+
+def test_history_is_every_published_cycle_newest_first(client, env):
+    seed(env, *_year_of_cycles())
+    env["clock"].now = datetime(2027, 4, 10, tzinfo=timezone.utc)
+    body = client.get(STATE).json()
+    assert body["phase"] == "voting_open"
+    assert body["cycle"]["cycle_id"] == "2027-Q2"
+    history = body["ledger"]["history"]
+    assert [e["cycle_id"] for e in history] == ["2027-Q1", "2026-Q4"]
+    assert all(set(e) == ENTRY_KEYS for e in history)
+    assert body["ledger"]["latest"] == history[0]
+    assert history[0]["sent_at"] == Q1_SENT_AT
+    assert history[1]["sent_at"] is None  # completed before B3: no date on file
+    assert body["ledger"]["total_donated_cents"] == 180_000
+
+
+def test_history_excludes_unpublished_cycles(client, env):
+    seed(env, make_cycle())
+    env["clock"].now = CLOSES + timedelta(hours=1)
+    ledger = client.get(STATE).json()["ledger"]
+    assert ledger["history"] == []
+    assert ledger["latest"] is None
+
+
+def test_history_never_shows_test_cycles_to_real_users(client, env):
+    seed(env, *_year_of_cycles(), *_year_of_cycles("test-"))
+    env["clock"].now = datetime(2027, 4, 10, tzinfo=timezone.utc)
+    history = client.get(STATE).json()["ledger"]["history"]
+    assert [e["cycle_id"] for e in history] == ["2027-Q1", "2026-Q4"]
+
+
+def test_history_for_real_users_is_empty_with_only_test_cycles(client, env):
+    seed(env, *_year_of_cycles("test-"))
+    env["clock"].now = datetime(2027, 4, 10, tzinfo=timezone.utc)
+    ledger = client.get(STATE).json()["ledger"]
+    assert ledger == {"total_donated_cents": 0, "latest": None, "history": []}
+
+
+def test_testers_get_test_history_while_no_real_cycle_exists(client, env):
+    env["user"].id = TESTER
+    seed(env, *_year_of_cycles("test-"))
+    env["clock"].now = datetime(2027, 4, 10, tzinfo=timezone.utc)
+    history = client.get(STATE).json()["ledger"]["history"]
+    assert [e["cycle_id"] for e in history] == ["test-2027-Q1", "test-2026-Q4"]
+
+
+def test_testers_get_real_history_once_a_real_cycle_exists(client, env):
+    env["user"].id = TESTER
+    seed(env, *_year_of_cycles(), *_year_of_cycles("test-"))
+    env["clock"].now = datetime(2027, 4, 10, tzinfo=timezone.utc)
+    history = client.get(STATE).json()["ledger"]["history"]
+    assert [e["cycle_id"] for e in history] == ["2027-Q1", "2026-Q4"]
 
 
 # ── test cycles ─────────────────────────────────────────────────────────────
@@ -592,3 +729,23 @@ def test_erased_account_is_401(client, env, erased, method, path):
     r = client.request(method, path, json={"cause_id": "mental-health"})
     assert r.status_code == 401
     assert asyncio.run(env["votes"].get("2027-Q1", USER)) is None
+
+
+# ── eligibility wiring (pledge-1.1) ─────────────────────────────────────────
+
+
+def test_routes_decide_eligibility_by_paid_membership_not_echo_vault():
+    from src.app.core import entitlements
+
+    service = get_pledge_service()
+    assert service._is_eligible is entitlements.is_paid_member
+    assert service._is_eligible is not entitlements.is_entitled
+
+
+def test_not_eligible_message_names_paid_membership(client, env):
+    seed(env, make_cycle())
+    env["entitlement"].entitled = False
+    body = vote(client).json()
+    assert body["error"] == "not_eligible"
+    assert "paid" in body["message"].lower()
+    assert "trial" not in body["message"].lower()

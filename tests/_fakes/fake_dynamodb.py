@@ -249,8 +249,8 @@ class FakeTable:
         ConditionExpression: Any = None,
         **_: Any,
     ) -> Dict[str, Any]:
-        # Bare-bones SET handler: ``SET attr = :val[, ...]``.
-        # Real DDB supports ADD / REMOVE / DELETE etc. — repos here only need SET.
+        # Bare-bones handler: ``SET attr = :val[, ...] [REMOVE attr[, ...]]``.
+        # Real DDB also supports ADD / DELETE — repos here only need these.
         # A boto3 ``conditions`` ConditionExpression is honoured against the
         # current item (empty when absent), as in ``put_item``.
         if ConditionExpression is not None and not _eval_condition(
@@ -267,12 +267,14 @@ class FakeTable:
             raise NotImplementedError(
                 "FakeDynamoDB.update_item supports only SET expressions"
             )
-        body = UpdateExpression[4:]
-        for clause in [c.strip() for c in body.split(",") if c.strip()]:
+        set_part, _sep, removed = UpdateExpression[4:].partition(" REMOVE ")
+        for clause in [c.strip() for c in set_part.split(",") if c.strip()]:
             name_part, value_part = (s.strip() for s in clause.split("=", 1))
             attr_name = attr_names.get(name_part, name_part)
             value = attr_values.get(value_part)
             item[attr_name] = value
+        for name in [n.strip() for n in removed.split(",") if n.strip()]:
+            item.pop(attr_names.get(name, name), None)
         self._items[self._key_tuple(item)] = item
         return {"Attributes": copy.deepcopy(item)}
 

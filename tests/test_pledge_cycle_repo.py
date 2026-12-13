@@ -8,6 +8,8 @@ exist for production smoke tests and are invisible to real queries.
 
 from __future__ import annotations
 
+from typing import Any, Dict
+
 import pytest
 
 from src.app.models.pledge import PledgeCandidate, PledgeCycle
@@ -258,3 +260,132 @@ async def test_donation_needs_published_results(repo):
 async def test_donation_validates_input(repo, amount, status):
     with pytest.raises(ValueError):
         await repo.update_donation("2027-Q1", amount, status)
+
+
+# ── pledge-1.1: date sent and receipt status (B3) ──────────────────────────
+
+SENT_AT = "2027-02-10T17:00:00Z"
+
+
+def _donated(**overrides: Any) -> PledgeCycle:
+    fields: Dict[str, Any] = dict(
+        winner_cause_id="mental-health",
+        tallies={"mental-health": 3},
+        results_published_at="2027-01-22T01:00:00Z",
+        donation_amount_cents=120000,
+        donation_status="completed",
+    )
+    fields.update(overrides)
+    return _cycle(**fields)
+
+
+class TestDonationRecord:
+    def test_sent_at_and_receipt_round_trip(self):
+        cycle = _donated(donation_sent_at=SENT_AT, donation_receipt_status="received")
+        item = cycle.to_dynamodb_item()
+        assert item["donation_sent_at"] == SENT_AT
+        assert item["donation_receipt_status"] == "received"
+        assert PledgeCycle.from_dynamodb_item(item) == cycle
+
+    def test_rows_written_before_b3_still_read(self):
+        # Live rows carry neither attribute; they must parse unchanged.
+        item = _donated().to_dynamodb_item()
+        assert "donation_sent_at" not in item
+        assert "donation_receipt_status" not in item
+        cycle = PledgeCycle.from_dynamodb_item(item)
+        assert cycle.donation_sent_at is None
+        assert cycle.donation_receipt_status is None
+
+    @pytest.mark.parametrize("receipt", ["pending", "received"])
+    def test_receipt_status_values(self, receipt):
+        assert _donated(donation_receipt_status=receipt).donation_receipt_status == (
+            receipt
+        )
+
+    def test_receipt_allowed_on_a_pending_donation(self):
+        cycle = _donated(donation_status="pending", donation_receipt_status="pending")
+        assert cycle.donation_receipt_status == "pending"
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            # sent_at only once the donation is completed
+            {"donation_status": "pending", "donation_sent_at": SENT_AT},
+            {
+                "donation_amount_cents": None,
+                "donation_status": None,
+                "donation_sent_at": SENT_AT,
+            },
+            # receipt status only once a donation exists
+            {
+                "donation_amount_cents": None,
+                "donation_status": None,
+                "donation_receipt_status": "pending",
+            },
+            {"donation_receipt_status": "sent"},
+            {"donation_receipt_status": ""},
+            {"donation_sent_at": "2027-02-10 12:00"},  # no UTC offset
+            {"donation_sent_at": "not a date"},
+            {"donation_sent_at": ""},
+        ],
+    )
+    def test_rejects_invalid_donation_records(self, overrides):
+        with pytest.raises(ValueError):
+            _donated(**overrides)
+
+
+async def _published(repo) -> None:
+    await repo.create(_cycle())
+    await repo.publish_results(
+        "2027-Q1", "mental-health", {"mental-health": 1}, "2027-01-22T01:00:00Z"
+    )
+
+
+async def test_donation_records_sent_at_and_receipt(repo):
+    await _published(repo)
+    done = await repo.update_donation(
+        "2027-Q1",
+        120000,
+        "completed",
+        sent_at=SENT_AT,
+        receipt_status="received",
+    )
+    assert done.donation_sent_at == SENT_AT
+    assert done.donation_receipt_status == "received"
+    stored = await repo.get("2027-Q1")
+    assert (stored.donation_sent_at, stored.donation_receipt_status) == (
+        SENT_AT,
+        "received",
+    )
+
+
+async def test_donation_update_without_them_removes_them(repo):
+    # The repo writes the whole donation record; absent values are removed,
+    # never left behind contradicting the new status.
+    await _published(repo)
+    await repo.update_donation(
+        "2027-Q1", 120000, "completed", sent_at=SENT_AT, receipt_status="received"
+    )
+    back = await repo.update_donation("2027-Q1", 120000, "pending")
+    assert back.donation_sent_at is None
+    assert back.donation_receipt_status is None
+    item = await repo.get("2027-Q1")
+    assert item.donation_sent_at is None
+
+
+@pytest.mark.parametrize(
+    "status,sent_at,receipt",
+    [
+        ("pending", SENT_AT, None),
+        ("completed", "yesterday", None),
+        ("completed", SENT_AT, "lost"),
+    ],
+)
+async def test_donation_update_validates_sent_at_and_receipt(
+    repo, status, sent_at, receipt
+):
+    await _published(repo)
+    with pytest.raises(ValueError):
+        await repo.update_donation(
+            "2027-Q1", 1, status, sent_at=sent_at, receipt_status=receipt
+        )
