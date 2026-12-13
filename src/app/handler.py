@@ -18,6 +18,7 @@ from .api.life_anchors_routes import router as life_anchors_router
 from .api.me_routes import router as me_router
 from .api.mirrorgpt_routes import router as mirrorgpt_router
 from .api.models import HealthResponse
+from .api.pledge_routes import router as pledge_router
 from .api.practice_routes import router as practice_router
 from .api.reflection_routes import router as reflection_router
 from .api.routes import router as api_router
@@ -226,6 +227,7 @@ app.include_router(me_router, prefix="/api")
 app.include_router(life_anchors_router, prefix="/api")
 app.include_router(telemetry_router, prefix="/api")
 app.include_router(soul_ping_router, prefix="/api")
+app.include_router(pledge_router, prefix="/api")
 
 # Public tokenized echo viewer (no /api prefix — recipient-facing share links).
 app.include_router(share_router)

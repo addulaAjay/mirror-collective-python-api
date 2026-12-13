@@ -35,6 +35,9 @@ ROUTES = [
     ("GET", "/api/me/preferences"),
     ("PUT", "/api/me/preferences/flags"),
     ("POST", "/api/me/private-mode/reveal"),
+    # Mirror Pledge: votes are personal data tied to the account.
+    ("GET", "/api/pledge/state"),
+    ("POST", "/api/pledge/cycles/2027-Q1/votes"),
 ]
 
 

@@ -319,11 +319,25 @@ async def require_echo_vault_access(
     if await _is_account_level_upload(request):
         return current_user
 
-    profile = await _dynamodb.get_user_profile(current_user["id"])
-    if not _profile_is_entitled(profile):
+    if not await is_entitled(current_user["id"]):
         raise HTTPException(
             status_code=403, detail=subscription_required_detail(request)
         )
+    return current_user
+
+
+async def is_entitled(user_id: str) -> bool:
+    """True when the user holds an active entitlement (trial or paid).
+
+    The rule ``require_echo_vault_access`` enforces, as a plain predicate, for
+    callers that answer with their own error (Mirror Pledge voting answers
+    ``not_eligible``, never the ``subscription_required`` code that crashes
+    older clients). A missing profile is not entitled; read errors on the
+    profile propagate.
+    """
+    profile = await _dynamodb.get_user_profile(user_id)
+    if not _profile_is_entitled(profile):
+        return False
 
     # Paid tiers were entitled purely by tier — a lapsed/refunded paid user kept
     # access whenever the EXPIRED webhook was missed/delayed/reordered. Also gate
@@ -332,11 +346,8 @@ async def require_echo_vault_access(
     # "core", so the trial_expires_at branch above doesn't apply).
     tier = getattr(profile, "subscription_tier", None) if profile else None
     if tier in _PAID_TIERS and await _paid_subscription_lapsed(profile):
-        raise HTTPException(
-            status_code=403, detail=subscription_required_detail(request)
-        )
-
-    return current_user
+        return False
+    return True
 
 
 async def enforce_upload_quota(user_id: str, file_size_bytes: int = 0) -> None:
