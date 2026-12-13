@@ -189,7 +189,7 @@ Call this when the user taps "Try a 2-min practice" on an Echo Signature card or
     "title": "Try a 2-min reset",
     "type": "breath",
     "duration_sec": 90,
-    "steps": ["Inhale for 4", "Exhale for 6", "Repeat three times"]
+    "steps": ["Inhale for 4.", "Exhale for 6.", "Repeat three more times."]
   },
   "rule_id": "pressure_loop_v1"
 }

@@ -258,7 +258,7 @@ class TestRecommend:
             "title": "Steady your pace",
             "type": "breath",
             "duration_sec": 60,
-            "steps": ["Inhale 4 • Hold 4", "Exhale 4 • Hold 4", "Repeat twice"],
+            "steps": ["Inhale 4 -- Hold 4", "Exhale 4 -- Hold 4", "Repeat twice"],
         }
 
     def test_first_observed_uses_building_history_column(self, client, env):

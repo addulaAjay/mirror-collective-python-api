@@ -68,7 +68,7 @@ catalog:
     type: breath
     breath: true
     duration_sec: 90
-    steps: ["Inhale for 4", "Exhale for 6", "Repeat three times"]
+    steps: ["Inhale for 4.", "Exhale for 6.", "Repeat three more times."]
   reappraisal_alt_intent:
     title: "What else might be true?"
     type: cognitive
@@ -86,7 +86,7 @@ catalog:
     type: breath
     breath: true
     duration_sec: 60
-    steps: ["Inhale 4 • Hold 4", "Exhale 4 • Hold 4", "Repeat twice"]
+    steps: ["Inhale 4 -- Hold 4", "Exhale 4 -- Hold 4", "Repeat twice"]
   name_and_need:
     title: "Name it, then name a need"
     type: cognitive

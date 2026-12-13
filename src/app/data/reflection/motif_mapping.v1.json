@@ -7,7 +7,7 @@
       "icon": "🌀",
       "element": "Fire",
       "tone_tag": "Evolution / Integration",
-      "why_text": "You're in a season of growth and integration — every loop brings you closer to wholeness.",
+      "why_text": "Growth isn’t linear. Each return brings deeper understanding.",
       "room_skin": "Spiral Room"
     },
     "clarity": {
@@ -16,7 +16,7 @@
       "icon": "🔺",
       "element": "Air",
       "tone_tag": "Clarity / Insight",
-      "why_text": "You're seeking sharpened clarity — let what's true rise to the surface.",
+      "why_text": "Focus your energy. Precision brings calm and control.",
       "room_skin": "Pyramid Room"
     },
     "structure": {
@@ -25,7 +25,7 @@
       "icon": "🧱",
       "element": "Earth",
       "tone_tag": "Structure / Foundation",
-      "why_text": "You're rebuilding what holds you up — steady, deliberate, grounded.",
+      "why_text": "Build one solid step at a time. Self-trust creates stability.",
       "room_skin": "Brick Stack Room"
     },
     "growth": {
@@ -34,7 +34,7 @@
       "icon": "🌱",
       "element": "Earth",
       "tone_tag": "Growth / Becoming",
-      "why_text": "Something new is taking root — give it light and patience.",
+      "why_text": "Something new is forming. Growth has already begun.",
       "room_skin": "Sprout Room"
     },
     "illumination": {
@@ -43,7 +43,7 @@
       "icon": "✨",
       "element": "Fire",
       "tone_tag": "Illumination / Insight",
-      "why_text": "A flash of clarity is moving through you — let it land.",
+      "why_text": "Clarity is breaking through. Let yourself see what’s emerging.",
       "room_skin": "Radiant Burst Room"
     },
     "boundary": {
@@ -52,7 +52,7 @@
       "icon": "🟦",
       "element": "Earth",
       "tone_tag": "Boundary / Protection",
-      "why_text": "You're learning to define what is yours and what is not. Both matter.",
+      "why_text": "Set steady boundaries that protect your energy and keep you grounded.",
       "room_skin": "Blocks Room"
     },
     "reflection": {
@@ -61,7 +61,7 @@
       "icon": "🪞",
       "element": "Water",
       "tone_tag": "Reflection / Stillness",
-      "why_text": "You're being asked to slow down and look — what does the surface show you?",
+      "why_text": "See yourself clearly — without distortion, without judgment.",
       "room_skin": "Mirror Room"
     },
     "transition": {
@@ -70,7 +70,7 @@
       "icon": "🪶",
       "element": "Air",
       "tone_tag": "Transition / Crossing",
-      "why_text": "You're crossing a threshold — light touch, steady steps.",
+      "why_text": "Release what’s been weighing you down. Move forward lighter.",
       "room_skin": "Feather Room"
     },
     "flow": {
@@ -79,7 +79,7 @@
       "icon": "🌊",
       "element": "Water",
       "tone_tag": "Flow / Surrender",
-      "why_text": "Stop pushing — let movement carry you for a while.",
+      "why_text": "Let emotion move. Flow, express, and breathe again.",
       "room_skin": "Waves Room"
     },
     "expression": {
@@ -88,7 +88,7 @@
       "icon": "💧",
       "element": "Water",
       "tone_tag": "Expression / Release",
-      "why_text": "Something inside is asking to be spoken or released. Make space.",
+      "why_text": "Feel honestly. Emotion isn’t weakness — it’s information.",
       "room_skin": "Water Drop Room"
     },
     "direction": {
@@ -97,7 +97,7 @@
       "icon": "🧭",
       "element": "Air",
       "tone_tag": "Direction / Choice",
-      "why_text": "You know more than you think you know. Trust the next small step.",
+      "why_text": "Find your true north. Trust the direction you already know.",
       "room_skin": "Compass Room"
     }
   }
