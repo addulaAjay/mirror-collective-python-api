@@ -33,6 +33,9 @@ LIVE_PRODUCTION_V2 = {
     "DYNAMODB_MESSAGES_TABLE": f"{SERVICE}-messages-production-v2",
     "DYNAMODB_MIRROR_MOMENTS_TABLE": f"{SERVICE}-mirror-moments-production-v2",
     "DYNAMODB_PATTERN_LOOPS_TABLE": f"{SERVICE}-pattern-loops-production-v2",
+    # Mirror Pledge V2 (B1) — not yet deployed; added with their tables.
+    "DYNAMODB_PLEDGE_CYCLES_TABLE": f"{SERVICE}-pledge-cycles-production-v2",
+    "DYNAMODB_PLEDGE_VOTES_TABLE": f"{SERVICE}-pledge-votes-production-v2",
     "DYNAMODB_PRACTICE_COMPLETIONS_TABLE": (
         f"{SERVICE}-practice-completions-production-v2"
     ),

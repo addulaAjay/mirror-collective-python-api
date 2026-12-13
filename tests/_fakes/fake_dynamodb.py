@@ -9,7 +9,8 @@ accepted and recorded in ``read_calls`` so tests can assert it was
 requested). ``put_item`` honours a ``ConditionExpression`` built from
 ``boto3.dynamodb.conditions`` (incl. ``attribute_exists`` /
 ``attribute_not_exists``) and raises the same ``ConditionalCheckFailedException``
-ClientError as boto3; so does ``delete_item``. ``batch_writer`` is supported
+ClientError as boto3; so do ``delete_item`` and ``update_item``.
+``delete_item`` returns the old item for ``ReturnValues="ALL_OLD"``. ``batch_writer`` is supported
 as a thin wrapper over ``put_item`` / ``delete_item``. Tests that need more should use DynamoDB Local.
 
 Usage in a test::
@@ -175,14 +176,21 @@ class FakeTable:
         return {"Item": copy.deepcopy(item)}
 
     async def delete_item(
-        self, *, Key: Dict[str, Any], ConditionExpression: Any = None, **_: Any
+        self,
+        *,
+        Key: Dict[str, Any],
+        ConditionExpression: Any = None,
+        ReturnValues: Optional[str] = None,
+        **_: Any,
     ) -> Dict[str, Any]:
         key = self._key_tuple(Key)
         if ConditionExpression is not None and not _eval_condition(
             ConditionExpression, self._items.get(key, {})
         ):
             raise _conditional_check_failed("DeleteItem")
-        self._items.pop(key, None)
+        old = self._items.pop(key, None)
+        if ReturnValues == "ALL_OLD" and old is not None:
+            return {"Attributes": copy.deepcopy(old)}
         return {}
 
     async def query(
@@ -238,10 +246,17 @@ class FakeTable:
         UpdateExpression: str,
         ExpressionAttributeValues: Optional[Dict[str, Any]] = None,
         ExpressionAttributeNames: Optional[Dict[str, str]] = None,
+        ConditionExpression: Any = None,
         **_: Any,
     ) -> Dict[str, Any]:
         # Bare-bones SET handler: ``SET attr = :val[, ...]``.
         # Real DDB supports ADD / REMOVE / DELETE etc. — repos here only need SET.
+        # A boto3 ``conditions`` ConditionExpression is honoured against the
+        # current item (empty when absent), as in ``put_item``.
+        if ConditionExpression is not None and not _eval_condition(
+            ConditionExpression, self._items.get(self._key_tuple(Key), {})
+        ):
+            raise _conditional_check_failed("UpdateItem")
         item = self._items.get(self._key_tuple(Key))
         if item is None:
             item = dict(Key)

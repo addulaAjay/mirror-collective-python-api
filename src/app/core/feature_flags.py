@@ -42,16 +42,15 @@ REFLECTION_ROOM_ENABLED = (
 # mailtoajay44@gmail.com. Several each, from duplicate signups during testing,
 # so all are listed and whichever one is signed in works.
 #
-# These live in code rather than the Lambda environment because there is no
-# room: the production deploy on 2026-11-08 failed with "environment variables
-# exceeded the 4KB limit. Measured size: 4311 bytes", and without this list the
-# environment sits at roughly 3998 — about 98 bytes of headroom. The 22
-# DYNAMODB_* table-name variables account for ~1843 bytes of that; deriving
-# them in code would free most of it and is the real fix.
+# These moved into code after the production deploy on 2026-11-08 failed with
+# "environment variables exceeded the 4KB limit. Measured size: 4311 bytes".
+# That pressure has since been relieved — the DYNAMODB_* table names are now
+# derived from SERVICE_NAME + STAGE (core/resource_names.py) instead of being
+# separate env vars — but the list stays here anyway.
 #
 # They are internal test-account ids: not secrets, and not environment-specific
-# config, so a constant is an honest home for them. FEATURE_TESTER_IDS still
-# overrides when set, for the day there is space again.
+# config, so a constant is an honest home for them. FEATURE_TESTER_IDS (or a
+# per-feature <FEATURE>_TESTER_IDS) still overrides when set.
 _DEFAULT_TESTER_IDS = frozenset(
     {
         "84289458-e081-70f8-a76f-859cc488fdde",  # addula.ajay, core_plus
@@ -127,6 +126,15 @@ def _tester_ids(feature: str) -> FrozenSet[str]:
 ECHO_INBOX_ENABLED = os.getenv("ECHO_INBOX_ENABLED", "false").lower() == "true"
 
 
+# Global switch for Mirror Pledge V2 — the quarterly community vote on which
+# cause the Mirror Giving Pool supports. Votes are durable records tied to real
+# donations, so this fails closed like the others: production stays off until
+# PROD_MIRROR_PLEDGE_ENABLED is set in the repo variables and the stack is
+# redeployed (ci.yml). No entry in _FEATURE_DEFAULT_IDS, so the allowlist is
+# the shared internal-tester list only.
+MIRROR_PLEDGE_ENABLED = os.getenv("MIRROR_PLEDGE_ENABLED", "false").lower() == "true"
+
+
 def _enabled_for(
     user_id: Optional[str], globally_on: bool, tester_ids: FrozenSet[str]
 ) -> bool:
@@ -165,3 +173,8 @@ def echo_inbox_enabled_for(user_id: Optional[str]) -> bool:
     some devices (see sns_service.py).
     """
     return _enabled_for(user_id, ECHO_INBOX_ENABLED, _tester_ids("ECHO_INBOX"))
+
+
+def mirror_pledge_enabled_for(user_id: Optional[str]) -> bool:
+    """Should this user see Mirror Pledge V2 (and, from B2, be able to vote)?"""
+    return _enabled_for(user_id, MIRROR_PLEDGE_ENABLED, _tester_ids("MIRROR_PLEDGE"))

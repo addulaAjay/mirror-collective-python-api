@@ -29,6 +29,8 @@ REPO_TABLES: Dict[str, str] = {
     "life_anchor_repo.py": "LifeAnchorsTable",
     "pattern_observation_repo.py": "PatternObservationsTable",
     "pattern_snapshot_repo.py": "PatternSnapshotsTable",
+    "pledge_cycle_repo.py": "PledgeCyclesTable",
+    "pledge_vote_repo.py": "PledgeVotesTable",
     "practice_completion_repo.py": "PracticeCompletionsTable",
     "practice_record_repo.py": "PracticeRecordsTable",
     "reflection_session_repo.py": "ReflectionSessionsTable",

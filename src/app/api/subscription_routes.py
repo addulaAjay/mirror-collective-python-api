@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from ..core.enhanced_auth import get_user_with_profile
-from ..core.feature_flags import echo_inbox_enabled_for, reflection_room_enabled_for
+from ..core.feature_flags import (
+    echo_inbox_enabled_for,
+    mirror_pledge_enabled_for,
+    reflection_room_enabled_for,
+)
 from ..services.dynamodb_service import get_dynamodb_service
 from ..services.storage_quota_service import get_storage_quota_service
 from ..services.subscription_service import SubscriptionService
@@ -170,6 +174,10 @@ async def get_subscription_status(
             # recipient by email with a web-viewer link; the inbox is a
             # second channel. See core/feature_flags.py.
             "echo_inbox_enabled": echo_inbox_enabled_for(user_id),
+            # Mirror Pledge V2 rollout flag. Off in production until
+            # MIRROR_PLEDGE_ENABLED is set; internal testers meanwhile. The app
+            # shows Coming Soon when false. See core/feature_flags.py.
+            "mirror_pledge_enabled": mirror_pledge_enabled_for(user_id),
         }
 
         return {

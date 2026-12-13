@@ -260,6 +260,7 @@ jobs:
         # STAGING_* repo variable to "false" to hide one on staging too.
         ECHO_INBOX_ENABLED: ${{ vars.STAGING_ECHO_INBOX_ENABLED || 'true' }}
         REFLECTION_ROOM_ENABLED: ${{ vars.STAGING_REFLECTION_ROOM_ENABLED || 'true' }}
+        MIRROR_PLEDGE_ENABLED: ${{ vars.STAGING_MIRROR_PLEDGE_ENABLED || 'true' }}
         # Staging emails everyone, like production (decided 2026-12-06:
         # TestFlight testers share echoes with real recipients). To restrict
         # it, set the STAGING_EMAIL_RECIPIENT_ALLOWLIST repo variable to
@@ -389,6 +390,9 @@ jobs:
         # switches, not credentials, and should be readable in the UI.
         ECHO_INBOX_ENABLED: ${{ vars.PROD_ECHO_INBOX_ENABLED }}
         REFLECTION_ROOM_ENABLED: ${{ vars.PROD_REFLECTION_ROOM_ENABLED }}
+        # Mirror Pledge V2: unset = off. Set to "true" only after the app
+        # release and legal sign-off (go-live order in the pledge plan).
+        MIRROR_PLEDGE_ENABLED: ${{ vars.PROD_MIRROR_PLEDGE_ENABLED }}
         ECHO_VAULT_EMIT_SUBSCRIPTION_CODE: ${{ vars.PROD_ECHO_VAULT_EMIT_SUBSCRIPTION_CODE }}
 
     # Upload brand images to the public bucket created by the deploy. Prod

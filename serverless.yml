@@ -109,6 +109,12 @@ provider:
     # Note there is no push notification for a received echo, so a user with
     # the inbox enabled has no in-app signal that one arrived.
     ECHO_INBOX_ENABLED: ${env:ECHO_INBOX_ENABLED, 'false'}
+    # Mirror Pledge V2 rollout gate (core/feature_flags.py). Surfaces as
+    # features.mirror_pledge_enabled; the app shows Coming Soon when false.
+    # Off unless the deploy sets it (ci.yml: staging defaults on, production
+    # only when the PROD_MIRROR_PLEDGE_ENABLED repo variable is "true").
+    # Internal testers see it meanwhile via the allowlist in code.
+    MIRROR_PLEDGE_ENABLED: ${env:MIRROR_PLEDGE_ENABLED, 'false'}
     # Apple/Google IAP credentials
     APPLE_SHARED_SECRET: ${env:APPLE_SHARED_SECRET, ''}
     # App Store Server API (modern receipt validation + notification JWS
@@ -245,6 +251,27 @@ provider:
             - Fn::GetAtt: [ EchoLoopStateTable, Arn ]
             - Fn::GetAtt: [ ReflectionSessionsTable, Arn ]
             - Fn::GetAtt: [ MessagesTable, Arn ]
+        # Mirror Pledge V2 (B1). Only the calls the repositories make:
+        # PledgeCycleRepo get/put/update and a Scan of the tiny cycles table;
+        # PledgeVoteRepo conditional put, consistent get/query of a cycle's
+        # partition, and per-cycle deletes for account erasure. No GSIs, no
+        # transactions (tests/test_pledge_infra.py pins this).
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            - dynamodb:Scan
+          Resource:
+            - Fn::GetAtt: [ PledgeCyclesTable, Arn ]
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:Query
+            - dynamodb:DeleteItem
+          Resource:
+            - Fn::GetAtt: [ PledgeVotesTable, Arn ]
         # Reflection Room V1.1 capture pipeline (handoff §2 stage 1). The api
         # function sends a saved chat turn's ids to the queue; the consumer's
         # receive/delete grants are added by Serverless for the sqs event.
@@ -1467,6 +1494,50 @@ resources:
             Projection:
               ProjectionType: ALL
 
+    # Mirror Pledge V2: one row per quarterly cycle (vote window, candidate
+    # causes + partner agreement refs, and — once published — winner,
+    # tallies, donation). Written by the operator CLI. Key schema is final:
+    # Retain + fixed name means a change needs a new table.
+    PledgeCyclesTable:
+      Type: AWS::DynamoDB::Table
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
+      Properties:
+        TableName: ${self:custom.names.DYNAMODB_PLEDGE_CYCLES_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        AttributeDefinitions:
+          - AttributeName: cycle_id
+            AttributeType: S
+        KeySchema:
+          - AttributeName: cycle_id
+            KeyType: HASH
+
+    # Mirror Pledge V2 votes: PK=cycle_id, SK=user_id. The key is the
+    # one-vote-per-cycle rule (conditional put); results are counted from a
+    # consistent query of the cycle's partition, so no GSI. Account erasure
+    # deletes the user's row in every cycle. Key schema is final.
+    PledgeVotesTable:
+      Type: AWS::DynamoDB::Table
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
+      Properties:
+        TableName: ${self:custom.names.DYNAMODB_PLEDGE_VOTES_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        AttributeDefinitions:
+          - AttributeName: cycle_id
+            AttributeType: S
+          - AttributeName: user_id
+            AttributeType: S
+        KeySchema:
+          - AttributeName: cycle_id
+            KeyType: HASH
+          - AttributeName: user_id
+            KeyType: RANGE
+
 
     # ---- Silent-LLM-failure alarm -------------------------------------
     # On 2026-11-20 the OpenAI key's organization became inaccessible and
@@ -1990,6 +2061,9 @@ custom:
     DYNAMODB_PRACTICE_RECORDS_TABLE: ${self:service}-practice-records-${self:provider.stage}
     DYNAMODB_USER_PERSONALIZATION_TABLE: ${self:service}-user-personalization-${self:provider.stage}
     DYNAMODB_LIFE_ANCHORS_TABLE: ${self:service}-life-anchors-${self:provider.stage}
+    # Mirror Pledge V2 cycles + votes
+    DYNAMODB_PLEDGE_CYCLES_TABLE: ${self:service}-pledge-cycles-${self:provider.stage}
+    DYNAMODB_PLEDGE_VOTES_TABLE: ${self:service}-pledge-votes-${self:provider.stage}
     # Reflection Room V1.1 capture queue (+ its DLQ, not read by code)
     SQS_PATTERN_CAPTURE_QUEUE: ${self:service}-pattern-capture-${self:provider.stage}
     SQS_PATTERN_CAPTURE_DLQ: ${self:service}-pattern-capture-dlq-${self:provider.stage}

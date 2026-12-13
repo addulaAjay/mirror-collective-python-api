@@ -47,7 +47,14 @@ TABLES: Dict[str, Dict[str, Any]] = {
         "pk": ["session_id"],
         "indexes": {GSI_USER_CREATED: ["user_id", "created_at"]},
     },
+    # Mirror Pledge votes: keyed by cycle, so erasure walks every cycle id.
+    "DYNAMODB_PLEDGE_VOTES_TABLE": {"pk": ["cycle_id", "user_id"]},
 }
+
+# Not user data; read by the pledge_votes step for the cycle ids. Includes a
+# test- cycle, which erasure must cover too.
+PLEDGE_CYCLES_ENV = "DYNAMODB_PLEDGE_CYCLES_TABLE"
+PLEDGE_CYCLE_IDS = ("2027-Q1", "2027-Q2", "test-smoke")
 
 
 def _rows(user: str) -> Dict[str, List[Dict[str, Any]]]:
@@ -74,6 +81,10 @@ def _rows(user: str) -> Dict[str, List[Dict[str, Any]]]:
         "DYNAMODB_REFLECTION_SESSIONS_TABLE": [
             {"session_id": f"{user}-s1", "user_id": user, "created_at": "2026-12-01"}
         ],
+        "DYNAMODB_PLEDGE_VOTES_TABLE": [
+            {"cycle_id": c, "user_id": user, "cause_id": "mental-health"}
+            for c in PLEDGE_CYCLE_IDS
+        ],
     }
 
 
@@ -88,7 +99,16 @@ async def tables(monkeypatch) -> Dict[str, FakeTable]:
         for env, rows in _rows(user).items():
             for row in rows:
                 await built[env].put_item(Item=row)
-    session = FakeAioSession({env.lower(): t for env, t in built.items()})
+    monkeypatch.setenv(PLEDGE_CYCLES_ENV, PLEDGE_CYCLES_ENV.lower())
+    cycles = FakeTable(["cycle_id"])
+    for cycle_id in PLEDGE_CYCLE_IDS:
+        await cycles.put_item(Item={"cycle_id": cycle_id})
+    session = FakeAioSession(
+        {
+            **{env.lower(): t for env, t in built.items()},
+            PLEDGE_CYCLES_ENV.lower(): cycles,
+        }
+    )
     monkeypatch.setattr("aioboto3.Session", lambda *a, **k: session)
     return built
 
@@ -188,7 +208,17 @@ async def test_default_steps_cover_every_reflection_room_table():
         "user_personalization",
         "echo_loop_state",
         "reflection_sessions",
+        "pledge_votes",
     }
+
+
+async def test_pledge_votes_are_erased_in_every_cycle(tables):
+    removed = await erase_reflection_room("u1")
+
+    assert removed["pledge_votes"] == len(PLEDGE_CYCLE_IDS)
+    votes = tables["DYNAMODB_PLEDGE_VOTES_TABLE"]
+    assert _owned(votes, "u1") == []
+    assert len(_owned(votes, "u2")) == len(PLEDGE_CYCLE_IDS)
 
 
 async def test_erasure_is_idempotent(tables):
