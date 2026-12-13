@@ -46,6 +46,7 @@ from tests.test_practice_routes import (  # noqa: F401  (pytest fixtures)
 )
 
 TREND_STATES = ("rising", "steady", "softening")
+_LEGACY_FEEDBACK_PATH = "/api/practice/completions/{completion_id}/feedback"
 _APP_SUBDIR = Path("mirror_collective_app") / "MirrorCollectiveApp"
 _V11 = Path("src") / "features" / "reflection-room" / "v11"
 
@@ -154,8 +155,9 @@ def test_recommend_complete_feedback_round_trip(client, env):
     _assert_shape("CompletePracticeResponseV11", done_body)
     datetime.fromisoformat(done_body["completed_at"].replace("Z", "+00:00"))
 
-    # client.ts setFeedback: encodeURIComponent(id) into the path, body {helpful}.
-    path = ENDPOINTS["PRACTICE_FEEDBACK"].replace(
+    # The app no longer sends feedback (Figma drops the helpful row), but the
+    # route stays for older builds: encoded id in the path, body {helpful}.
+    path = _LEGACY_FEEDBACK_PATH.replace(
         "{completion_id}", quote(done_body["completion_id"], safe="")
     )
     for vote in (True, False, None):
@@ -287,7 +289,6 @@ def test_mirror_matches_app_client(app_dir: Path):
     assert m is not None
     assert tuple(re.findall(r"'(\w+)'", m.group(1))) == KNOWN_CODES
     assert "'Idempotency-Key': req.completion_event_id" in text
-    assert "{ helpful }" in text
     for name in ERROR_ENVELOPE_FIELDS:
         assert f"{name}?: unknown;" in text
 
