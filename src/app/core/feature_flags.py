@@ -178,3 +178,13 @@ def echo_inbox_enabled_for(user_id: Optional[str]) -> bool:
 def mirror_pledge_enabled_for(user_id: Optional[str]) -> bool:
     """Should this user see Mirror Pledge V2 (and, from B2, be able to vote)?"""
     return _enabled_for(user_id, MIRROR_PLEDGE_ENABLED, _tester_ids("MIRROR_PLEDGE"))
+
+
+def is_mirror_pledge_tester(user_id: Optional[str]) -> bool:
+    """Is this caller on the Mirror Pledge tester allowlist?
+
+    Independent of the global switch: testers may see and vote in ``test-``
+    cycles (the production smoke test) even after the feature is on for
+    everyone, and real users never may.
+    """
+    return bool(user_id) and user_id in _tester_ids("MIRROR_PLEDGE")

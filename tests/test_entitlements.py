@@ -545,3 +545,86 @@ def test_e2e_403_body_restores_the_code_when_flag_on(real_guard_client):
     assert r.status_code == 403, r.text
     assert r.json()["error"]["code"] == "subscription_required"
     assert r.json()["error"]["message"] == ent.SUBSCRIPTION_REQUIRED_MESSAGE
+
+
+# ── is_entitled: the same rule as the guard, as a plain predicate ────────────
+# (Mirror Pledge eligibility; it must never surface "subscription_required".)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tier,trial_delta,expected",
+    [
+        ("trial", timedelta(days=3), True),
+        ("trial", timedelta(days=-1), False),
+        ("core", None, True),
+        ("core_plus", None, True),
+        ("free", None, False),
+        (None, None, False),
+    ],
+)
+async def test_is_entitled_by_tier(tier, trial_delta, expected):
+    profile = SimpleNamespace(
+        user_id="u1",
+        subscription_tier=tier,
+        trial_expires_at=_iso(trial_delta) if trial_delta is not None else None,
+        primary_subscription_id=None,
+    )
+    with patch.object(
+        ent._dynamodb, "get_user_profile", AsyncMock(return_value=profile)
+    ):
+        assert await ent.is_entitled("u1") is expected
+
+
+@pytest.mark.asyncio
+async def test_is_entitled_false_without_a_profile():
+    with patch.object(ent._dynamodb, "get_user_profile", AsyncMock(return_value=None)):
+        assert await ent.is_entitled("u1") is False
+
+
+@pytest.mark.asyncio
+async def test_is_entitled_false_for_a_proven_lapsed_paid_subscription():
+    with (
+        patch.object(
+            ent._dynamodb, "get_user_profile", AsyncMock(return_value=_paid_profile())
+        ),
+        patch.object(
+            ent._dynamodb,
+            "query_items",
+            AsyncMock(
+                return_value=[
+                    {
+                        "subscription_id": "sub-1",
+                        "status": "expired",
+                        "auto_renew_enabled": False,
+                        "expiry_date": _iso(timedelta(days=-1)),
+                    }
+                ]
+            ),
+        ),
+    ):
+        assert await ent.is_entitled("u1") is False
+
+
+@pytest.mark.asyncio
+async def test_is_entitled_true_for_a_current_paid_subscription():
+    with (
+        patch.object(
+            ent._dynamodb, "get_user_profile", AsyncMock(return_value=_paid_profile())
+        ),
+        patch.object(
+            ent._dynamodb,
+            "query_items",
+            AsyncMock(
+                return_value=[
+                    {
+                        "subscription_id": "sub-1",
+                        "status": "active",
+                        "auto_renew_enabled": True,
+                        "expiry_date": _iso(timedelta(days=20)),
+                    }
+                ]
+            ),
+        ),
+    ):
+        assert await ent.is_entitled("u1") is True
