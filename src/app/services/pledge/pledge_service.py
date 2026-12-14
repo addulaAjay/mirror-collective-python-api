@@ -1,9 +1,17 @@
-"""Mirror Pledge read model and vote (contract pledge-1.0).
+"""Mirror Pledge read model and vote (contract pledge-1.1).
 
 ``state`` builds the body of GET /api/pledge/state; ``vote`` casts one vote.
 Both take the server clock from the caller. Wire bodies are plain dicts in
 the contract's shape; tallies and partner agreement references never leave
 this module.
+
+Eligibility (``eligible_to_vote`` and ``not_eligible``) is an injected
+predicate; the routes wire ``entitlements.is_paid_member`` — active paid
+members only, no trials (pledge-1.1).
+
+The ledger keeps one entry per published quarter (``ledger.history``, newest
+first; ``latest`` is its head) with the donation status, amount and date sent
+once completed, and the receipt status.
 
 One vote per user per cycle is the ``pledge-votes`` key: a single conditional
 put (``PledgeVoteRepo.put_if_absent``). A retry with the same cause gets the
@@ -25,19 +33,19 @@ from .cause_catalog import Cause, CauseCatalog
 from .phase import (
     derive_phase,
     latest_cycle,
-    latest_published,
+    published_newest_first,
     visible_cycles,
     vote_window_error,
 )
 
 logger = logging.getLogger(__name__)
 
-CONTRACT_VERSION = "pledge-1.0"
+CONTRACT_VERSION = "pledge-1.1"
 CONTRIBUTION_PERCENT = 2
 # DynamoDB keys are limited to 1 KB; a longer path id cannot name a cycle.
 MAX_CYCLE_ID_LEN = 128
 
-Entitlement = Callable[[str], Awaitable[bool]]
+Eligibility = Callable[[str], Awaitable[bool]]
 TesterCheck = Callable[[Optional[str]], bool]
 
 
@@ -78,13 +86,13 @@ class PledgeService:
         cycles: PledgeCycleRepo,
         votes: PledgeVoteRepo,
         catalog: CauseCatalog,
-        is_entitled: Entitlement,
+        is_eligible: Eligibility,
         is_tester: TesterCheck,
     ) -> None:
         self._cycles = cycles
         self._votes = votes
         self._causes = catalog.by_id()
-        self._is_entitled = is_entitled
+        self._is_eligible = is_eligible
         self._is_tester = is_tester
 
     # ── GET /state ──────────────────────────────────────────────────────────
@@ -106,7 +114,7 @@ class PledgeService:
             "contribution_percent": CONTRIBUTION_PERCENT,
             "cycle": self._cycle_body(cycle, phase) if cycle else None,
             "my_vote": my_vote,
-            "eligible_to_vote": await self._is_entitled(user_id),
+            "eligible_to_vote": await self._is_eligible(user_id),
             "ledger": self._ledger(pool),
         }
 
@@ -148,12 +156,18 @@ class PledgeService:
             for c in pool
             if c.donation_status == "completed"
         )
-        return {"total_donated_cents": total, "latest": self._latest(pool)}
+        history = [
+            self._entry(c)
+            for c in published_newest_first(pool)
+            if c.winner_cause_id is not None
+        ]
+        return {
+            "total_donated_cents": total,
+            "latest": history[0] if history else None,
+            "history": history,
+        }
 
-    def _latest(self, pool: Sequence[PledgeCycle]) -> Optional[Dict[str, Any]]:
-        cycle = latest_published(pool)
-        if cycle is None or cycle.winner_cause_id is None:
-            return None
+    def _entry(self, cycle: PledgeCycle) -> Dict[str, Any]:
         winner = next(
             c for c in cycle.candidates if c.cause_id == cycle.winner_cause_id
         )
@@ -164,9 +178,11 @@ class PledgeService:
             "cause_id": winner.cause_id,
             "cause_name": self._cause(winner.cause_id).name,
             "partner_name": winner.partner_name,
-            # Only a finance-confirmed (completed) amount is ever shown.
+            # Only a finance-confirmed (completed) amount or date is shown.
             "amount_cents": cycle.donation_amount_cents if completed else None,
             "status": "completed" if completed else "pending",
+            "sent_at": cycle.donation_sent_at if completed else None,
+            "receipt_status": cycle.donation_receipt_status,
         }
 
     # ── POST votes ──────────────────────────────────────────────────────────
@@ -186,9 +202,9 @@ class PledgeService:
 
         if cause_id not in cycle.candidate_ids:
             raise PledgeError("invalid_cause", 422, "Not a cause in this cycle")
-        if not await self._is_entitled(user_id):
+        if not await self._is_eligible(user_id):
             raise PledgeError(
-                "not_eligible", 403, "An active trial or subscription is required"
+                "not_eligible", 403, "Voting is open to active paid members"
             )
 
         candidate = PledgeVote(cycle.cycle_id, user_id, cause_id, iso_utc(now))

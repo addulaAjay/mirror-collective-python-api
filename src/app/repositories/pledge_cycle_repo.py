@@ -9,7 +9,8 @@ read by the pledge routes (both arrive in B2). Public methods:
   * ``list_cycles(include_test=False)`` — every cycle, oldest first
   * ``list_cycle_ids()`` — every id incl. test cycles (account erasure)
   * ``publish_results(cycle_id, winner, tallies, published_at)`` — once only
-  * ``update_donation(cycle_id, amount_cents, status)`` — after results
+  * ``update_donation(cycle_id, amount_cents, status, sent_at, receipt_status)``
+    — after results; writes the whole donation record
 
 The table holds a handful of rows, so listing is a Scan; there is no GSI.
 """
@@ -17,7 +18,7 @@ The table holds a handful of rows, so listing is a Scan; there is no GSI.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
@@ -25,7 +26,12 @@ from botocore.exceptions import ClientError
 from src.app.core.resource_names import resource_name
 
 from ..core.exceptions import InternalServerError
-from ..models.pledge import PledgeCycle, utc_now_iso, validate_donation
+from ..models.pledge import (
+    PledgeCycle,
+    utc_now_iso,
+    validate_donation,
+    validate_donation_record,
+)
 from ._base import _RepoBase
 from ._serializers import from_ddb, to_ddb
 
@@ -180,19 +186,38 @@ class PledgeCycleRepo(_RepoBase):
         )
 
     async def update_donation(
-        self, cycle_id: str, amount_cents: int, status: str
+        self,
+        cycle_id: str,
+        amount_cents: int,
+        status: str,
+        sent_at: Optional[str] = None,
+        receipt_status: Optional[str] = None,
     ) -> PledgeCycle:
-        """Operator-entered donation amount and status (pending|completed).
-        Only after results are published — there is no recipient before."""
+        """Operator-entered donation record: amount, status (pending|
+        completed), date sent (UTC, completed only) and receipt status
+        (pending|received). Only after results are published — there is no
+        recipient before.
+
+        The whole record is written: a ``sent_at``/``receipt_status`` left as
+        None is removed from the row, so a stale date can never outlive the
+        status it belonged to. Carrying values forward is the caller's job
+        (``pledge_admin.plan_donation``)."""
         validate_donation(amount_cents, status, allow_none=False)
+        validate_donation_record(status, sent_at, receipt_status)
+        optional = {
+            "donation_sent_at": sent_at,
+            "donation_receipt_status": receipt_status,
+        }
         return await self._update(
             cycle_id,
             {
                 "donation_amount_cents": amount_cents,
                 "donation_status": status,
+                **{k: v for k, v in optional.items() if v is not None},
                 "updated_at": utc_now_iso(),
             },
             Attr("cycle_id").exists() & Attr("results_published_at").exists(),
+            remove=[k for k, v in optional.items() if v is None],
         )
 
     async def _require(self, cycle_id: str) -> PledgeCycle:
@@ -202,11 +227,18 @@ class PledgeCycleRepo(_RepoBase):
         return cycle
 
     async def _update(
-        self, cycle_id: str, values: Dict[str, Any], condition: Any
+        self,
+        cycle_id: str,
+        values: Dict[str, Any],
+        condition: Any,
+        remove: Sequence[str] = (),
     ) -> PledgeCycle:
         names = {f"#a{i}": name for i, name in enumerate(values)}
+        names.update({f"#r{i}": name for i, name in enumerate(remove)})
         expr_values = {f":v{i}": to_ddb(v) for i, v in enumerate(values.values())}
         expression = "SET " + ", ".join(f"#a{i} = :v{i}" for i in range(len(values)))
+        if remove:
+            expression += " REMOVE " + ", ".join(f"#r{i}" for i in range(len(remove)))
         try:
             async with self.session.resource(
                 "dynamodb", **self._get_dynamodb_kwargs()

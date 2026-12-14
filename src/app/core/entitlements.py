@@ -11,6 +11,7 @@ client can navigate to the paywall instead of showing a generic error. Over-
 quota uploads return 507 with ``code`` ``"quota_exceeded"`` / ``"no_quota"``.
 """
 
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -156,6 +157,7 @@ def subscription_required_detail(request: Any = None) -> Union[str, Dict[str, st
 
 _dynamodb = get_dynamodb_service()
 _quota = get_storage_quota_service()
+logger = logging.getLogger(__name__)
 
 
 def _trial_has_lapsed(expires_at: Optional[str]) -> bool:
@@ -348,6 +350,89 @@ async def is_entitled(user_id: str) -> bool:
     if tier in _PAID_TIERS and await _paid_subscription_lapsed(profile):
         return False
     return True
+
+
+# ── Mirror Pledge: active paid membership ────────────────────────────────────
+
+# The profile status a converted, paying Core subscriber carries
+# (subscription_service sets "trial" for a StoreKit intro period, "active"
+# once paid).
+_PAID_STATUS = "active"
+_CORE_SUBSCRIPTION_TYPE = "core"
+
+
+def _profile_is_paid(profile: Any) -> bool:
+    """Tier core/core_plus AND status active. A trial with the storage add-on
+    reads tier core_plus (UserProfile.recompute_entitlement), so the tier
+    alone cannot rule a trial out; the status does."""
+    if not profile:
+        return False
+    return (
+        getattr(profile, "subscription_tier", None) in _PAID_TIERS
+        and getattr(profile, "subscription_status", None) == _PAID_STATUS
+    )
+
+
+def _has_expiry(item: Dict[str, Any]) -> bool:
+    expiry = item.get("expiry_date")
+    if not expiry:
+        return False
+    try:
+        datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return False
+    return True
+
+
+def _paid_records_allow(items: Iterable[Dict[str, Any]], now: datetime) -> bool:
+    """Does the user's subscription history agree they are paying now?
+
+    Only Core records count (a storage add-on is not a membership). A live
+    record still in a StoreKit introductory / free-trial period is a trial,
+    not a payment. With no live Core record, a record with a readable expiry
+    (necessarily past) proves the lapse; records that say nothing either way
+    leave the profile's word standing, as for Echo Vault.
+    """
+    core = [
+        i
+        for i in items
+        if (i.get("subscription_type") or _CORE_SUBSCRIPTION_TYPE)
+        == _CORE_SUBSCRIPTION_TYPE
+    ]
+    if not core:
+        return True
+    live = [i for i in core if _subscription_is_live(i, now)]
+    if live:
+        return any(not i.get("is_in_trial") for i in live)
+    return not any(_has_expiry(i) for i in core)
+
+
+async def is_paid_member(user_id: str) -> bool:
+    """True when the user is an ACTIVE PAID member (Mirror Pledge voting).
+
+    Stricter than ``is_entitled`` (Echo Vault), which also admits trials:
+      * tier core/core_plus with profile status "active" — an in-app trial,
+        a StoreKit trial and a trial with the storage add-on are all out;
+      * no live Core subscription record still in its trial period;
+      * not a proven-lapsed paid subscription (expired/cancelled/refunded
+        past its expiry). Active + auto-renew with a stale expiry is a late
+        renewal webhook, not a lapse (the Echo Vault rule).
+
+    Like Echo Vault it fails open on the subscription records — none on
+    file, or a read error — leaving the profile's answer standing; a missing
+    profile is not a member and profile read errors propagate.
+    """
+    profile = await _dynamodb.get_user_profile(user_id)
+    if not _profile_is_paid(profile):
+        return False
+    try:
+        items = await _dynamodb.query_items(
+            _SUBSCRIPTIONS_TABLE, "user_id = :uid", {":uid": user_id}
+        )
+    except Exception:  # noqa: BLE001 — fail open, as is_entitled does
+        logger.warning("pledge eligibility: subscription read failed; using profile")
+        return True
+    return _paid_records_allow(items or [], datetime.now(timezone.utc))
 
 
 async def enforce_upload_quota(user_id: str, file_size_bytes: int = 0) -> None:

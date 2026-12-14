@@ -1,7 +1,8 @@
-"""Mirror Pledge V2 routes, contract pledge-1.0.
+"""Mirror Pledge V2 routes, contract pledge-1.1.
 
 Routes (mounted at ``/api``):
   GET  /pledge/state                     phase, cycle, my vote, eligibility, ledger
+                                         (latest + per-quarter history)
   POST /pledge/cycles/{cycle_id}/votes   cast one vote per cycle
 
 Bodies are bare JSON, like the rr-1.1 practice routes. Typed failures are
@@ -11,7 +12,7 @@ Bodies are bare JSON, like the rr-1.1 practice routes. Typed failures are
   404 cycle_not_found    unknown cycle, or a test cycle and not a tester
   409 voting_not_open / voting_closed     server clock vs the vote window
   422 invalid_cause      missing cause_id, or not one of the cycle's candidates
-  403 not_eligible       no active trial or subscription
+  403 not_eligible       not an active paid member (trials are not eligible)
   409 already_voted      a different cause is stored (+ ``my_vote``)
 
 A vote is 201 ``{"vote", "created": true}``; the same cause again is 200 with
@@ -23,7 +24,8 @@ Every route sits behind ``reject_erased_account`` (401 for a deleted account
 whose token is still valid). With PROD_MIRROR_PLEDGE_ENABLED unset the flag is
 off in production and every route answers 403 except to allowlisted testers.
 
-Fixtures shared with the app: contracts/pledge-1.0/fixtures.
+Fixtures shared with the app: contracts/pledge-1.1/fixtures (pledge-1.0 kept
+frozen for older app builds).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 from ..core import feature_flags
-from ..core.entitlements import is_entitled
+from ..core.entitlements import is_paid_member
 from ..core.security import get_current_user
 from ..repositories.pledge_cycle_repo import PledgeCycleRepo
 from ..repositories.pledge_vote_repo import PledgeVoteRepo
@@ -63,7 +65,7 @@ def get_pledge_service() -> PledgeService:
         cycles=PledgeCycleRepo(),
         votes=PledgeVoteRepo(),
         catalog=load_cause_catalog(),
-        is_entitled=is_entitled,
+        is_eligible=is_paid_member,
         is_tester=feature_flags.is_mirror_pledge_tester,
     )
 
@@ -117,11 +119,12 @@ def _key_fingerprint(raw: Optional[str]) -> Optional[str]:
 @router.get(
     "/pledge/state",
     response_model=None,
-    summary="Mirror Pledge state for the caller (pledge-1.0)",
+    summary="Mirror Pledge state for the caller (pledge-1.1)",
     description=(
         "Phase derived from the latest cycle's timestamps against the server "
-        "clock; the caller's vote; eligibility; the ledger. Never returns "
-        "tallies. 403 feature_disabled when the rollout flag is off."
+        "clock; the caller's vote; eligibility (active paid members only); "
+        "the ledger with one entry per published quarter, newest first. Never "
+        "returns tallies. 403 feature_disabled when the rollout flag is off."
     ),
 )
 async def get_state(
@@ -143,12 +146,13 @@ async def get_state(
     "/pledge/cycles/{cycle_id}/votes",
     response_model=None,
     status_code=201,
-    summary="Cast the caller's one vote in a cycle (pledge-1.0)",
+    summary="Cast the caller's one vote in a cycle (pledge-1.1)",
     description=(
         "Body {cause_id}. 201 created; 200 replay of the same cause; 409 "
         "already_voted (+my_vote) for a different cause; 409 voting_not_open/"
-        "voting_closed; 403 not_eligible; 404 cycle_not_found; 422 "
-        "invalid_cause. Idempotency-Key is optional and only logged."
+        "voting_closed; 403 not_eligible (not an active paid member); 404 "
+        "cycle_not_found; 422 invalid_cause. Idempotency-Key is optional "
+        "and only logged."
     ),
 )
 async def cast_vote(
