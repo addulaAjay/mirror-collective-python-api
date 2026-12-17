@@ -1331,9 +1331,11 @@ async def update_recipient(
     uses that email; 400 invalid picture URL; 422 invalid body.
 
     Changing the email re-addresses every echo for this recipient that has not
-    been delivered yet (echoes reference the recipient by id and read the
-    address at release time). Already-delivered echoes are not re-sent. See
-    EchoService.update_recipient for the in-app inbox implications.
+    been delivered yet. Already-delivered echoes are not re-sent and stay with
+    the person they were delivered to. If some were delivered, the edit
+    creates a new recipient record, so ``data.recipient_id`` in the response
+    can differ from the path id: clients must use the returned id (and
+    refresh their recipient list). See EchoService.update_recipient.
     """
     from ..core.exceptions import ConflictError, ValidationError
 

@@ -11,12 +11,14 @@ import logging
 import os
 import re
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 import aioboto3
+from boto3.dynamodb.conditions import Attr
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -266,6 +268,18 @@ def decode_cursor(cursor: Optional[str]) -> Optional[Dict[str, Any]]:
 # already assumes.
 MAX_ECHO_RECIPIENTS = 50
 
+# Upper bound when following Recipient.superseded_by (one hop per email edit
+# made after a delivery). Guards against a corrupt cycle.
+_MAX_SUPERSEDE_HOPS = 10
+
+
+def _is_released_item(item: Dict[str, Any]) -> bool:
+    return item.get("status") == EchoStatus.RELEASED.value
+
+
+def _generate_id() -> str:
+    return str(uuid4())
+
 
 class EchoService:
     """
@@ -479,13 +493,17 @@ class EchoService:
             Created Echo (potentially auto-released)
         """
         try:
+            # A client holding a recipient id from before an email edit must
+            # address the current row, never the retired one.
+            recipient_id = await self._current_recipient_id(data.get("recipient_id"))
+
             # Build Echo from data
             echo = Echo(
                 user_id=user_id,
                 title=data.get("title", ""),
                 category=data.get("category", ""),
                 echo_type=EchoType(data.get("echo_type", "TEXT")),
-                recipient_id=data.get("recipient_id"),
+                recipient_id=recipient_id,
                 guardian_id=data.get("guardian_id"),
                 release_date=data.get("release_date"),
                 unlock_on_death=data.get("unlock_on_death", False),
@@ -1109,7 +1127,9 @@ class EchoService:
                 except (ValueError, KeyError):
                     pass  # Keep existing type if invalid
             if "recipient_id" in data:
-                echo.recipient_id = data["recipient_id"]
+                echo.recipient_id = await self._current_recipient_id(
+                    data["recipient_id"]
+                )
             if "release_date" in data:
                 # Explicit None clears the schedule (used by "Cancel
                 # scheduled send" in the app); a string sets/replaces it.
@@ -3164,7 +3184,11 @@ class EchoService:
 
             for item in response.get("Items", []):
                 r = Recipient.from_dynamodb_item(item)
-                if r.user_id == user_id and r.deleted_at is None:
+                if (
+                    r.user_id == user_id
+                    and r.deleted_at is None
+                    and not r.is_superseded
+                ):
                     logger.warning(
                         f"User {user_id} attempted to add duplicate recipient email {email}"
                     )
@@ -3346,13 +3370,14 @@ class EchoService:
 
             response = await table.query(**query_kwargs)
 
-            # Filter soft-deletes, then dedupe + parallel-sign profile URLs.
-            # Old code awaited self._sign_profile_url(...) inside the per-row
-            # loop — serial across the page.
+            # Filter soft-deletes and superseded (history-only) rows, then
+            # dedupe + parallel-sign profile URLs. Old code awaited
+            # self._sign_profile_url(...) inside the per-row loop — serial
+            # across the page.
             recipients: List[Recipient] = [
                 Recipient.from_dynamodb_item(item)
                 for item in response.get("Items", [])
-                if item.get("deleted_at") is None
+                if item.get("deleted_at") is None and item.get("superseded_by") is None
             ]
             distinct_urls = {
                 r.profile_image_url for r in recipients if r.profile_image_url
@@ -3407,7 +3432,7 @@ class EchoService:
                 return False
 
             recipient = Recipient.from_dynamodb_item(response["Item"])
-            if recipient.user_id != user_id:
+            if recipient.user_id != user_id or recipient.is_superseded:
                 return False
 
             recipient.soft_delete()
@@ -3483,7 +3508,8 @@ class EchoService:
         self, table: Any, user_id: str, recipient_id: str, email: str
     ) -> None:
         """Same duplicate rule as create_recipient: one live recipient per
-        (owner, email). The row being edited and soft-deleted rows don't count.
+        (owner, email). The row being edited, soft-deleted rows and superseded
+        (history-only) rows don't count.
         """
         response = await table.query(
             IndexName="email-index",
@@ -3495,6 +3521,7 @@ class EchoService:
                 item.get("user_id") == user_id
                 and item.get("recipient_id") != recipient_id
                 and item.get("deleted_at") is None
+                and item.get("superseded_by") is None
             ):
                 raise ConflictError(f"A recipient with email {email} already exists")
 
@@ -3510,6 +3537,124 @@ class EchoService:
             logger.error(f"Account lookup failed during recipient email edit: {e}")
             raise InternalServerError("Failed to update recipient")
         return existing_user.user_id if existing_user else None
+
+    async def _recipient_echo_items(self, recipient_id: str) -> List[Dict[str, Any]]:
+        """Every echo row addressed to ``recipient_id`` (all statuses, all pages)."""
+        dynamodb = await self._get_dynamodb_resource()
+        echoes_table = await dynamodb.Table(self.echoes_table)
+        items: List[Dict[str, Any]] = []
+        kwargs: Dict[str, Any] = {
+            "IndexName": "recipient-echoes-index",
+            "KeyConditionExpression": "recipient_id = :rid",
+            "ExpressionAttributeValues": {":rid": recipient_id},
+        }
+        while True:
+            response = await echoes_table.query(**kwargs)
+            items.extend(response.get("Items", []))
+            last_key = response.get("LastEvaluatedKey")
+            if not last_key:
+                return items
+            kwargs["ExclusiveStartKey"] = last_key
+
+    async def _split_recipient_for_email_change(
+        self,
+        table: Any,
+        original: Recipient,
+        edited: Recipient,
+        echo_items: List[Dict[str, Any]],
+    ) -> Recipient:
+        """Give the new address its own row so delivered echoes stay put.
+
+        Order matters for partial failure: the new row is written first, then
+        undelivered echoes are moved, and only then is the old row retired. A
+        crash midway can leave both rows visible to the owner, but never sends
+        an undelivered echo to the old address' replacement or exposes a
+        delivered echo to the new account.
+        """
+        replacement = replace(
+            edited, recipient_id=_generate_id(), superseded_by=None, deleted_at=None
+        )
+        try:
+            await table.put_item(
+                Item=replacement.to_dynamodb_item(),
+                ConditionExpression=Attr("recipient_id").not_exists(),
+            )
+            moved = await self._move_undelivered_echoes(
+                original.recipient_id, replacement.recipient_id, echo_items
+            )
+            await table.update_item(
+                Key={"recipient_id": original.recipient_id},
+                UpdateExpression="SET superseded_by = :new, updated_at = :ts",
+                ExpressionAttributeValues={
+                    ":new": replacement.recipient_id,
+                    ":ts": _current_timestamp(),
+                },
+            )
+        except ClientError as e:
+            logger.error(f"Recipient split failed for {original.recipient_id}: {e}")
+            raise InternalServerError("Failed to update recipient")
+        logger.info(
+            f"Recipient {original.recipient_id} superseded by "
+            f"{replacement.recipient_id} after email change; moved {moved} "
+            f"undelivered echo(es), delivered echoes stay with the original row"
+        )
+        return replacement
+
+    async def _move_undelivered_echoes(
+        self, old_id: str, new_id: str, echo_items: List[Dict[str, Any]]
+    ) -> int:
+        """Re-address every not-yet-RELEASED echo from ``old_id`` to ``new_id``.
+
+        Conditional per echo: if it was released in the meantime it was
+        delivered to the old address and must stay with the old row.
+        """
+        dynamodb = await self._get_dynamodb_resource()
+        echoes_table = await dynamodb.Table(self.echoes_table)
+        moved = 0
+        for item in echo_items:
+            if _is_released_item(item):
+                continue
+            try:
+                await echoes_table.update_item(
+                    Key={"echo_id": item["echo_id"]},
+                    UpdateExpression="SET recipient_id = :new, updated_at = :ts",
+                    ConditionExpression=Attr("recipient_id").eq(old_id)
+                    & Attr("status").ne(EchoStatus.RELEASED.value),
+                    ExpressionAttributeValues={
+                        ":new": new_id,
+                        ":ts": _current_timestamp(),
+                    },
+                )
+                moved += 1
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != (
+                    "ConditionalCheckFailedException"
+                ):
+                    raise
+                logger.info(
+                    f"Echo {item['echo_id']} was released during a recipient "
+                    f"email change; it stays with recipient {old_id}"
+                )
+        return moved
+
+    async def _current_recipient_id(self, recipient_id: Optional[str]) -> Optional[str]:
+        """Follow ``superseded_by`` so a stale id addresses the current row.
+
+        Bounded hop count guards against a corrupt cycle. Unknown ids are
+        returned unchanged (existing behaviour for create/update echo).
+        """
+        current = recipient_id
+        if not current:
+            return current
+        dynamodb = await self._get_dynamodb_resource()
+        table = await dynamodb.Table(self.recipients_table)
+        for _ in range(_MAX_SUPERSEDE_HOPS):
+            response = await table.get_item(Key={"recipient_id": current})
+            successor = response.get("Item", {}).get("superseded_by")
+            if not successor:
+                return current
+            current = successor
+        return current
 
     async def update_recipient(
         self,
@@ -3528,14 +3673,21 @@ class EchoService:
         ``user_id``.
 
         Email change semantics: echoes store only ``recipient_id`` and the
-        address is read from this row when an echo is released
-        (``release_echo`` / ``create_echo`` immediate send). So every echo not
-        yet delivered — drafts, locked, scheduled — goes to the NEW address.
-        Already-delivered echoes keep the email that was sent and their share
-        links (bound to echo_id + recipient_id) keep working. The in-app link
-        ``recipient_user_id`` is re-pointed at the account registered with the
-        new address (or cleared), which means delivered echoes shown in the
-        in-app "received" inbox move with the row to that account.
+        address is read from the recipient row when an echo is released, so
+        every echo not yet delivered (draft, locked, scheduled) must point at
+        a row carrying the NEW address. Delivered echoes must stay with the
+        person they were delivered to: the received inbox and ``get_echo``
+        grant access through the row's ``recipient_user_id``, so re-pointing
+        that row would hand already-delivered echoes to whoever owns the new
+        address.
+
+        - No delivered echoes: the row is edited in place (same id).
+        - Some delivered: the row is split. A new row carries the new details
+          and account link, undelivered echoes move to it, and the old row is
+          kept unchanged with ``superseded_by`` set (hidden from the owner,
+          not editable) so delivered echoes and their share links stay bound
+          to the original person. The returned Recipient then has a NEW
+          ``recipient_id``.
 
         Raises:
             ValidationError: no field given, blank/too-long name, bad picture URL.
@@ -3548,7 +3700,7 @@ class EchoService:
             )
 
         recipient = await self.get_recipient(recipient_id, user_id)
-        if recipient is None:
+        if recipient is None or recipient.is_superseded:
             return None
 
         new_name = self._clean_recipient_name(name) if name is not None else None
@@ -3575,21 +3727,35 @@ class EchoService:
                 new_email = normalized
 
         old_url = recipient.profile_image_url
-        if new_name is not None:
-            recipient.name = new_name
+        updated = replace(
+            recipient,
+            name=new_name if new_name is not None else recipient.name,
+            profile_image_url=new_url if new_url is not None else old_url,
+            updated_at=_current_timestamp(),
+        )
+        if new_email is not None:
+            updated = replace(
+                updated, email=new_email, recipient_user_id=new_account_id
+            )
+
+        echo_items = (
+            await self._recipient_echo_items(recipient_id)
+            if new_email is not None
+            else []
+        )
+        if any(_is_released_item(item) for item in echo_items):
+            updated = await self._split_recipient_for_email_change(
+                table, recipient, updated, echo_items
+            )
+        else:
+            await table.put_item(Item=updated.to_dynamodb_item())
         if new_email is not None:
             logger.info(
                 f"Recipient {recipient_id} email changed by owner {user_id}; "
-                f"undelivered echoes will go to the new address "
+                f"undelivered echoes now go to recipient {updated.recipient_id} "
                 f"(linked_account={'yes' if new_account_id else 'no'})"
             )
-            recipient.email = new_email
-            recipient.recipient_user_id = new_account_id
-        if new_url is not None:
-            recipient.profile_image_url = new_url
-        recipient.updated_at = _current_timestamp()
-
-        await table.put_item(Item=recipient.to_dynamodb_item())
+        recipient = updated
 
         if new_url is not None and old_url and old_url != new_url:
             await self._delete_profile_object_best_effort(old_url, user_id)

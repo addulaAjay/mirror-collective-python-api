@@ -6,7 +6,9 @@ Implements just enough surface to drive ``put_item``, ``get_item``, ``query``,
 Does **not** replicate boto3 behavior in full — projection expressions,
 transactions and consistent-read semantics are absent (``ConsistentRead`` is
 accepted and recorded in ``read_calls`` so tests can assert it was
-requested). ``put_item`` honours a ``ConditionExpression`` built from
+requested). ``query`` also accepts plain-string ``a = :x [AND ...]``
+key-condition / filter expressions (the style the echo service uses).
+``put_item`` honours a ``ConditionExpression`` built from
 ``boto3.dynamodb.conditions`` (incl. ``attribute_exists`` /
 ``attribute_not_exists``) and raises the same ``ConditionalCheckFailedException``
 ClientError as boto3; so do ``delete_item`` and ``update_item``.
@@ -102,6 +104,26 @@ def _eval_condition(condition: Any, item: Dict[str, Any]) -> bool:
         return attr in item
 
     raise NotImplementedError(f"FakeDynamoDB: unsupported operator {op}")
+
+
+def _matches(expression: Any, item: Dict[str, Any], kw: Dict[str, Any]) -> bool:
+    """Evaluate a boto ``conditions`` object, or a plain-string expression of
+    the form ``a = :x [AND #b = :y ...]`` resolved through
+    ``ExpressionAttributeValues`` / ``ExpressionAttributeNames``."""
+    if not isinstance(expression, str):
+        return _eval_condition(expression, item)
+    values = kw.get("ExpressionAttributeValues") or {}
+    names = kw.get("ExpressionAttributeNames") or {}
+    for clause in expression.split(" AND "):
+        left, op, right = clause.strip().partition(" = ")
+        if not op:
+            raise NotImplementedError(
+                f"FakeDynamoDB: unsupported string expression {expression!r}"
+            )
+        attr = names.get(left.strip(), left.strip())
+        if item.get(attr) != values.get(right.strip()):
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -214,8 +236,11 @@ class FakeTable:
         results = [
             item
             for item in self._all_items()
-            if _eval_condition(KeyConditionExpression, item)
+            if _matches(KeyConditionExpression, item, kw)
         ]
+        filter_expression = kw.get("FilterExpression")
+        if isinstance(filter_expression, str):
+            results = [i for i in results if _matches(filter_expression, i, kw)]
         if sort_attr is not None:
             results.sort(
                 key=lambda i: i.get(sort_attr, ""), reverse=not ScanIndexForward

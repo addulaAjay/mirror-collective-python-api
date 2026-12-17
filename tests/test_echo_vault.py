@@ -181,6 +181,8 @@ class TestEchoServiceCreateEcho:
         mock_table.put_item = AsyncMock(
             side_effect=lambda Item: captured_items.append(Item)
         )
+        # create_echo resolves the recipient id (stale id after an email edit)
+        mock_table.get_item = AsyncMock(return_value={})
 
         mock_dynamodb = AsyncMock()
         mock_dynamodb.Table = AsyncMock(return_value=mock_table)
@@ -249,6 +251,8 @@ class TestEchoServiceCreateEcho:
 
         mock_table = AsyncMock()
         mock_table.put_item = AsyncMock(return_value=None)
+        # create_echo resolves the recipient id (stale id after an email edit)
+        mock_table.get_item = AsyncMock(return_value={})
 
         mock_dynamodb = AsyncMock()
         mock_dynamodb.Table = AsyncMock(return_value=mock_table)
@@ -320,6 +324,8 @@ class TestEchoServiceAutoRelease:
         # Mock database operations
         mock_table = AsyncMock()
         mock_table.put_item = AsyncMock(return_value=None)
+        # create_echo resolves the recipient id (stale id after an email edit)
+        mock_table.get_item = AsyncMock(return_value={})
         mock_table.update_item = AsyncMock(return_value=None)
 
         mock_dynamodb = AsyncMock()
@@ -374,6 +380,8 @@ class TestEchoServiceAutoRelease:
         # Mock database operations
         mock_table = AsyncMock()
         mock_table.put_item = AsyncMock(return_value=None)
+        # create_echo resolves the recipient id (stale id after an email edit)
+        mock_table.get_item = AsyncMock(return_value={})
         mock_table.update_item = AsyncMock(return_value=None)
 
         mock_dynamodb = AsyncMock()
@@ -429,6 +437,8 @@ class TestEchoServiceAutoRelease:
         # Mock database operations
         mock_table = AsyncMock()
         mock_table.put_item = AsyncMock(return_value=None)
+        # create_echo resolves the recipient id (stale id after an email edit)
+        mock_table.get_item = AsyncMock(return_value={})
         mock_table.update_item = AsyncMock(return_value=None)
 
         mock_dynamodb = AsyncMock()
@@ -468,6 +478,8 @@ class TestEchoServiceAutoRelease:
         # Mock database operations
         mock_table = AsyncMock()
         mock_table.put_item = AsyncMock(return_value=None)
+        # create_echo resolves the recipient id (stale id after an email edit)
+        mock_table.get_item = AsyncMock(return_value={})
 
         mock_dynamodb = AsyncMock()
         mock_dynamodb.Table = AsyncMock(return_value=mock_table)

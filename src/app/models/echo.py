@@ -261,10 +261,22 @@ class Recipient:
     # Soft delete
     deleted_at: Optional[str] = None
 
+    # Set when the owner changed this recipient's email after echoes had
+    # already been delivered: the row is kept (unchanged) so those delivered
+    # echoes stay with the account they were delivered to, and a new row with
+    # this id carries the new address. A superseded row is history only — it
+    # is hidden from the owner's list and cannot be edited or deleted, but it
+    # still grants its recipient_user_id access to its delivered echoes.
+    superseded_by: Optional[str] = None
+
     def to_dynamodb_item(self) -> Dict[str, Any]:
         """Convert to DynamoDB item format"""
         item = asdict(self)
         return {k: v for k, v in item.items() if v is not None}
+
+    @property
+    def is_superseded(self) -> bool:
+        return self.superseded_by is not None
 
     @classmethod
     def from_dynamodb_item(cls, item: Dict[str, Any]) -> "Recipient":
