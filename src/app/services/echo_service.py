@@ -22,13 +22,19 @@ from botocore.exceptions import ClientError
 
 from src.app.core.resource_names import resource_name
 
-from ..core.exceptions import InternalServerError, NotFoundError, ValidationError
+from ..core.exceptions import (
+    ConflictError,
+    InternalServerError,
+    NotFoundError,
+    ValidationError,
+)
 from ..core.share_token import (
     build_share_attachment_url,
     build_share_url,
     create_share_token,
 )
 from ..models.echo import (
+    RECIPIENT_NAME_MAX_LENGTH,
     Attachment,
     AttachmentType,
     Echo,
@@ -3456,33 +3462,142 @@ class EchoService:
     async def update_recipient_picture(
         self, recipient_id: str, user_id: str, profile_image_url: str
     ) -> Optional[Recipient]:
-        """Replace a recipient's profile picture — and ONLY the picture.
+        """Replace a recipient's profile picture only (kept for callers that
+        predate name/email editing). See ``update_recipient``."""
+        return await self.update_recipient(
+            recipient_id, user_id, profile_image_url=profile_image_url
+        )
 
-        name / email / relationship / motif are never read here, so they are
-        immutable by construction. Returns the updated Recipient with a freshly
-        presigned ``profile_image_url``, or None if the recipient doesn't exist
-        or isn't owned by ``user_id``. The replaced S3 object is best-effort
-        deleted.
+    @staticmethod
+    def _clean_recipient_name(name: str) -> str:
+        cleaned = (name or "").strip()
+        if not cleaned:
+            raise ValidationError("Recipient name cannot be empty")
+        if len(cleaned) > RECIPIENT_NAME_MAX_LENGTH:
+            raise ValidationError(
+                f"Recipient name must be at most {RECIPIENT_NAME_MAX_LENGTH} characters"
+            )
+        return cleaned
+
+    async def _ensure_recipient_email_free(
+        self, table: Any, user_id: str, recipient_id: str, email: str
+    ) -> None:
+        """Same duplicate rule as create_recipient: one live recipient per
+        (owner, email). The row being edited and soft-deleted rows don't count.
         """
+        response = await table.query(
+            IndexName="email-index",
+            KeyConditionExpression="email = :email",
+            ExpressionAttributeValues={":email": email},
+        )
+        for item in response.get("Items", []):
+            if (
+                item.get("user_id") == user_id
+                and item.get("recipient_id") != recipient_id
+                and item.get("deleted_at") is None
+            ):
+                raise ConflictError(f"A recipient with email {email} already exists")
+
+    async def _account_id_for_email(self, email: str) -> Optional[str]:
+        """Cognito sub of the account registered with ``email``, else None.
+
+        Fails closed: if the lookup errors we refuse the edit rather than
+        persist a new address with a stale (or silently dropped) account link.
+        """
+        try:
+            existing_user = await self.dynamodb_service.get_user_by_email(email)
+        except Exception as e:  # noqa: BLE001 — surfaced as a 500 below
+            logger.error(f"Account lookup failed during recipient email edit: {e}")
+            raise InternalServerError("Failed to update recipient")
+        return existing_user.user_id if existing_user else None
+
+    async def update_recipient(
+        self,
+        recipient_id: str,
+        user_id: str,
+        *,
+        name: Optional[str] = None,
+        email: Optional[str] = None,
+        profile_image_url: Optional[str] = None,
+    ) -> Optional[Recipient]:
+        """Edit any subset of a recipient's name, email and profile picture.
+
+        Fields left as None are not touched; relationship / motif are never
+        changed here. Returns the updated Recipient (profile_image_url freshly
+        presigned) or None when the recipient doesn't exist or isn't owned by
+        ``user_id``.
+
+        Email change semantics: echoes store only ``recipient_id`` and the
+        address is read from this row when an echo is released
+        (``release_echo`` / ``create_echo`` immediate send). So every echo not
+        yet delivered — drafts, locked, scheduled — goes to the NEW address.
+        Already-delivered echoes keep the email that was sent and their share
+        links (bound to echo_id + recipient_id) keep working. The in-app link
+        ``recipient_user_id`` is re-pointed at the account registered with the
+        new address (or cleared), which means delivered echoes shown in the
+        in-app "received" inbox move with the row to that account.
+
+        Raises:
+            ValidationError: no field given, blank/too-long name, bad picture URL.
+            ConflictError: another live recipient of this user has that email.
+            InternalServerError: account lookup for the new email failed.
+        """
+        if name is None and email is None and profile_image_url is None:
+            raise ValidationError(
+                "Provide at least one of name, email, profile_image_url"
+            )
+
         recipient = await self.get_recipient(recipient_id, user_id)
         if recipient is None:
             return None
 
-        old_url = recipient.profile_image_url
-        new_url = self._canonical_profile_url(profile_image_url, user_id)
-
-        recipient.profile_image_url = new_url
-        recipient.updated_at = _current_timestamp()
+        new_name = self._clean_recipient_name(name) if name is not None else None
+        new_url = (
+            self._canonical_profile_url(profile_image_url, user_id)
+            if profile_image_url is not None
+            else None
+        )
 
         dynamodb = await self._get_dynamodb_resource()
         table = await dynamodb.Table(self.recipients_table)
+
+        new_email: Optional[str] = None
+        new_account_id: Optional[str] = None
+        if email is not None:
+            normalized = email.strip().lower()
+            if not normalized:
+                raise ValidationError("Recipient email cannot be empty")
+            if normalized != (recipient.email or "").strip().lower():
+                await self._ensure_recipient_email_free(
+                    table, user_id, recipient_id, normalized
+                )
+                new_account_id = await self._account_id_for_email(normalized)
+                new_email = normalized
+
+        old_url = recipient.profile_image_url
+        if new_name is not None:
+            recipient.name = new_name
+        if new_email is not None:
+            logger.info(
+                f"Recipient {recipient_id} email changed by owner {user_id}; "
+                f"undelivered echoes will go to the new address "
+                f"(linked_account={'yes' if new_account_id else 'no'})"
+            )
+            recipient.email = new_email
+            recipient.recipient_user_id = new_account_id
+        if new_url is not None:
+            recipient.profile_image_url = new_url
+        recipient.updated_at = _current_timestamp()
+
         await table.put_item(Item=recipient.to_dynamodb_item())
 
-        if old_url and old_url != new_url:
+        if new_url is not None and old_url and old_url != new_url:
             await self._delete_profile_object_best_effort(old_url, user_id)
 
-        # Return a fresh presigned URL so the client can display it immediately.
-        recipient.profile_image_url = await self._sign_profile_url(new_url)
+        # Return a presigned URL so the client can display it immediately.
+        recipient.profile_image_url = await self._sign_profile_url(
+            recipient.profile_image_url
+        )
         return recipient
 
     # ========================================

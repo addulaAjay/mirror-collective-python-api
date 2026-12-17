@@ -112,6 +112,13 @@ class NotFoundError(BaseAPIException):
         super().__init__(message, 404, "NOT_FOUND")
 
 
+class ConflictError(BaseAPIException):
+    """Raised when a write would collide with an existing resource"""
+
+    def __init__(self, message: str = "Resource already exists"):
+        super().__init__(message, 409, "CONFLICT")
+
+
 class ForbiddenError(BaseAPIException):
     """Raised when access is forbidden"""
 

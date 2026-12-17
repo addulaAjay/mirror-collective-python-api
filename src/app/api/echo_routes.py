@@ -7,11 +7,12 @@ import logging
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, EmailStr, validator
+from pydantic import BaseModel, EmailStr, field_validator, model_validator, validator
 
 from ..core.entitlements import enforce_upload_quota, require_echo_vault_access
 from ..core.idempotency import idempotent
 from ..core.security import get_current_user
+from ..models.echo import RECIPIENT_NAME_MAX_LENGTH
 from ..services.echo_service import get_echo_service
 
 logger = logging.getLogger(__name__)
@@ -248,11 +249,42 @@ class CreateRecipientRequest(BaseModel):
     profile_image_url: Optional[str] = None  # S3 URL returned by upload-url flow
 
 
-class UpdateRecipientPictureRequest(BaseModel):
-    # Picture-only update: name/email are intentionally NOT accepted here, so
-    # they can never be changed via this endpoint. profile_image_url is the
-    # canonical S3 URL returned by the upload-url flow.
-    profile_image_url: str
+class UpdateRecipientRequest(BaseModel):
+    """Edit any subset of a recipient's name, email and picture (>= 1 field).
+
+    Omitted or null fields are left unchanged. relationship / motif are not
+    editable here and are ignored if sent. profile_image_url is the canonical
+    S3 URL returned by the upload-url flow. A body carrying only
+    profile_image_url behaves exactly like the original picture-only PATCH.
+    """
+
+    name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    profile_image_url: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("name cannot be empty")
+        if len(cleaned) > RECIPIENT_NAME_MAX_LENGTH:
+            raise ValueError(
+                f"name must be at most {RECIPIENT_NAME_MAX_LENGTH} characters"
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> "UpdateRecipientRequest":
+        if self.name is None and self.email is None and self.profile_image_url is None:
+            raise ValueError("Provide at least one of name, email, profile_image_url")
+        return self
+
+    @property
+    def picture_only(self) -> bool:
+        return self.name is None and self.email is None
 
 
 class CreateGuardianRequest(BaseModel):
@@ -1284,24 +1316,38 @@ async def delete_recipient(
 
 
 @router.patch("/recipients/{recipient_id}", response_model=Dict[str, Any])
-async def update_recipient_photo(
+async def update_recipient(
     recipient_id: str,
-    payload: UpdateRecipientPictureRequest,
+    payload: UpdateRecipientRequest,
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Update a recipient's profile picture only.
+    """Edit a recipient's name, email and/or profile picture.
 
-    Name and email are immutable via this endpoint by design — the request
-    body carries only the picture. The replaced S3 object is best-effort
-    deleted. Returns the recipient with a freshly presigned profile_image_url.
+    Body: any subset of ``name``, ``email``, ``profile_image_url`` (at least
+    one, else 422). Name is trimmed, 1..RECIPIENT_NAME_MAX_LENGTH chars; email
+    must be valid and is lower-cased.
+
+    Errors: 404 not found / not owned; 409 another of your recipients already
+    uses that email; 400 invalid picture URL; 422 invalid body.
+
+    Changing the email re-addresses every echo for this recipient that has not
+    been delivered yet (echoes reference the recipient by id and read the
+    address at release time). Already-delivered echoes are not re-sent. See
+    EchoService.update_recipient for the in-app inbox implications.
     """
-    from ..core.exceptions import ValidationError
+    from ..core.exceptions import ConflictError, ValidationError
 
     user_id = current_user["id"]
     try:
-        recipient = await echo_service.update_recipient_picture(
-            recipient_id, user_id, payload.profile_image_url
+        recipient = await echo_service.update_recipient(
+            recipient_id,
+            user_id,
+            name=payload.name,
+            email=str(payload.email) if payload.email is not None else None,
+            profile_image_url=payload.profile_image_url,
         )
+    except ConflictError as e:
+        raise HTTPException(status_code=409, detail=e.message)
     except ValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1318,7 +1364,11 @@ async def update_recipient_photo(
             "motif": recipient.motif,
             "profile_image_url": recipient.profile_image_url,
         },
-        "message": "Recipient picture updated successfully",
+        "message": (
+            "Recipient picture updated successfully"
+            if payload.picture_only
+            else "Recipient updated successfully"
+        ),
     }
 
 

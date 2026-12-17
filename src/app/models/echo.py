@@ -49,6 +49,12 @@ class GuardianTrigger(Enum):
     AUTOMATIC = "AUTOMATIC"  # Automatic after conditions met
 
 
+# Upper bound for a recipient's display name. Enforced on edit (PATCH
+# /api/recipients/{id}); shared by the route model and the service so the two
+# can never disagree.
+RECIPIENT_NAME_MAX_LENGTH = 100
+
+
 def _generate_id() -> str:
     """Generate a unique ID"""
     return str(uuid4())
