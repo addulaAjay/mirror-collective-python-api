@@ -6,9 +6,11 @@ Selection order for a family the user picked from the server snapshot:
      rising/steady agency with ``agency_low`` uses the agency-low pool (A2)
   2. safety exclusions: ``no_breathwork`` and the user's ``disallow_types``;
      nothing left → ``no_eligible_practice`` (never cross families)
-  3. family cooldown from the family's last accepted completion →
-     ``cooldown_active`` with ``next_eligible_at``
-  4. rank: decayed helpfulness votes − recent-use penalty; ties by pool order
+  3. rank: decayed helpfulness votes − recent-use penalty; ties by pool order
+
+There is no cooldown: practices are repeatable without limit (product
+2026-12-17). A just-completed practice only ranks lower through the
+recent-use penalty, so an immediate repeat rotates through the pool.
 
 Completions and votes only feed this ranking. They never touch loop scores
 (handoff §5).
@@ -22,7 +24,7 @@ from typing import FrozenSet, Literal, Optional, Sequence, Union
 
 from .practice_config import CatalogPractice, PracticeConfig
 
-UnavailableReason = Literal["cooldown_active", "no_eligible_practice"]
+UnavailableReason = Literal["no_eligible_practice"]
 _TRENDS = ("rising", "steady", "softening")
 _SECONDS_PER_DAY = 86400.0
 
@@ -44,7 +46,7 @@ class PracticeView:
 
 @dataclass(frozen=True)
 class CompletionView:
-    """What ranking and cooldown need from an accepted completion."""
+    """What ranking needs from an accepted completion."""
 
     practice_id: str
     loop_family: str
@@ -95,19 +97,6 @@ def _is_safe(p: CatalogPractice, prefs: SafetyPrefs) -> bool:
     return p.type not in prefs.disallow_types
 
 
-def _cooldown_until(
-    cfg: PracticeConfig,
-    family: str,
-    completions: Sequence[CompletionView],
-    now: datetime,
-) -> Optional[datetime]:
-    family_done = [c.completed_at for c in completions if c.loop_family == family]
-    if not family_done:
-        return None
-    until = max(family_done) + timedelta(hours=cfg.families[family].cooldown_hours)
-    return until if until > now else None
-
-
 def rank_score(
     cfg: PracticeConfig,
     practice_id: str,
@@ -146,10 +135,6 @@ def select_practice(
     eligible = [pid for pid in cfg.pools[pool] if _is_safe(cfg.catalog[pid], prefs)]
     if not eligible:
         return Unavailable("no_eligible_practice", None)
-
-    until = _cooldown_until(cfg, family, completions, now)
-    if until is not None:
-        return Unavailable("cooldown_active", until)
 
     # max() keeps the first of equal scores, i.e. pool order breaks ties.
     scored = [(rank_score(cfg, pid, completions, now), pid) for pid in eligible]

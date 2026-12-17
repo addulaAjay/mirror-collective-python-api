@@ -13,16 +13,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import typing
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import quote
 
 import pytest
 
+from scripts.generate_rr_fixtures import FIXTURES_DIR
 from src.app.api.practice_routes import (
     CompletePracticeRequest,
     RecommendPracticeRequest,
@@ -192,18 +194,28 @@ def test_stale_snapshot_decodes(client, env):
     assert (err.code, err.next_eligible_at) == ("stale_snapshot", None)
 
 
-def test_cooldown_active_decodes_with_next_eligible_at(client, env):
+def test_repeat_after_completion_is_a_recommendation_not_cooldown(client, env):
+    # The family cooldown was removed: a repeat right after DONE is a 200.
     snap = _seed(env, "section6_rising_high")
     rec = _recommend(client, snap, "overwhelm", key="k1").json()
     _complete(client, rec)
     r = _recommend(client, snap, "overwhelm", key="k2")
-    _assert_envelope(r.json())
-    err = _app_unwrap(r.json())
+    assert r.status_code == 200, r.text
+    _assert_shape("RecommendPracticeResponseV11", r.json())
+
+
+def test_legacy_cooldown_active_still_decodes_with_next_eligible_at():
+    # Never served now, but older app builds still branch on the code; the
+    # frozen fixture keeps the wire shape they understand.
+    body = json.loads(
+        (FIXTURES_DIR / "practice" / "error_cooldown_active.json").read_text()
+    )["body"]
+    _assert_envelope(body)
+    err = _app_unwrap(body)
     assert isinstance(err, _AppError)
     assert err.code == "cooldown_active"
     assert err.next_eligible_at is not None
-    nxt = datetime.fromisoformat(err.next_eligible_at.replace("Z", "+00:00"))
-    assert nxt - env["clock"].now == timedelta(hours=12)
+    datetime.fromisoformat(err.next_eligible_at.replace("Z", "+00:00"))
 
 
 def test_no_eligible_practice_decodes(client, env):

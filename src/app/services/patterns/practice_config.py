@@ -50,7 +50,6 @@ class FamilyRow(BaseModel):
     steady: str
     softening: str
     building_history: str
-    cooldown_hours: int = Field(gt=0)
 
     def pools(self) -> Tuple[str, ...]:
         return (self.rising, self.steady, self.softening, self.building_history)
@@ -94,9 +93,6 @@ class PracticeConfig(BaseModel):
             unknown = set(ids) - set(self.catalog)
             if unknown:
                 raise ValueError(f"pool {name} has unknown practices {sorted(unknown)}")
-        longest_cooldown_h = max(r.cooldown_hours for r in self.families.values())
-        if self.history_days * 24 < longest_cooldown_h:
-            raise ValueError("history_days must cover the longest cooldown")
         if self.history_days < self.ranking.recent_use_days:
             raise ValueError("history_days must cover ranking.recent_use_days")
         tagged = {pid for pid, p in self.catalog.items() if p.breath}

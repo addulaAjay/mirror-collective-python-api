@@ -6,7 +6,10 @@
 * complete: recorded once per ``completion_event_id``; a duplicate returns the
   original outcome. The recommendation must be the caller's own.
 * feedback: replaces the vote on an owned completion; it neither creates a
-  completion nor extends the cooldown (completed_at is unchanged).
+  completion nor changes completed_at.
+* There is no practice cooldown: a user may repeat practices without limit.
+  ``cooldown_active`` stays a known code for older app builds but is never
+  raised.
 
 Completions and votes never change loop scores (§5): this module never writes
 observations or snapshots.
@@ -160,13 +163,6 @@ class PracticeService:
             now=now,
         )
         if not isinstance(selection, Selected):
-            if selection.reason == "cooldown_active":
-                raise PracticeError(
-                    "cooldown_active",
-                    409,
-                    "This pattern's practice is resting. Come back later.",
-                    selection.next_eligible_at,
-                )
             raise PracticeError(
                 "no_eligible_practice",
                 409,
