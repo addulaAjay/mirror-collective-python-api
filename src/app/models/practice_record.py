@@ -7,7 +7,7 @@ Stored in ``mc_practice_records`` (PK ``user_id``, SK ``sk``):
                             source of truth (vote updates land here first)
   cmt#<completed_at>#<completion_id>
                             time-ordered copy of the same completion, so the
-                            cooldown/ranking read is a bounded range query
+                            ranking read is a bounded range query
 
 Both ids are derived from the user and the client's idempotency key, so a
 retry maps to the same row and a conditional put records it exactly once.

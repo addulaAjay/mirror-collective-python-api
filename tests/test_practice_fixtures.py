@@ -57,13 +57,6 @@ def _complete_success(client, env) -> Result:  # noqa: F811
     return r.status_code, r.json()
 
 
-def _error_cooldown_active(client, env) -> Result:  # noqa: F811
-    snap = _seed(env, "section6_rising_high")
-    _complete(client, _recommend(client, snap, "overwhelm", key="k1").json())
-    r = _recommend(client, snap, "overwhelm", key="k2")
-    return r.status_code, r.json()
-
-
 def _error_no_eligible_practice(client, env) -> Result:  # noqa: F811
     prefs = asyncio.run(env["prefs"].get_or_default(USER))
     prefs.flags.no_breathwork = True
@@ -84,10 +77,15 @@ SCENARIOS: Dict[str, Callable[[Any, Any], Result]] = {
     "recommend_rising": _recommend_rising,
     "recommend_building_history": _recommend_building_history,
     "complete_success": _complete_success,
-    "error_cooldown_active": _error_cooldown_active,
     "error_no_eligible_practice": _error_no_eligible_practice,
     "error_stale_snapshot": _error_stale_snapshot,
 }
+
+# Frozen fixtures no live scenario produces any more. Kept on disk (not
+# regenerated) because the app syncs this directory byte for byte and older
+# app builds still decode these codes. cooldown_active: the rr-1.1 family
+# cooldown was removed (practices are repeatable without limit).
+LEGACY_FIXTURES = frozenset({"error_cooldown_active"})
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
@@ -104,7 +102,15 @@ def test_practice_fixture_matches_live_route(client, env, name):  # noqa: F811
 
 def test_fixture_set_is_complete() -> None:
     on_disk = {p.stem for p in PRACTICE_DIR.glob("*.json")}
-    assert on_disk == set(SCENARIOS)
+    assert on_disk == set(SCENARIOS) | LEGACY_FIXTURES
+    assert not LEGACY_FIXTURES & set(SCENARIOS)
+
+
+def test_legacy_cooldown_fixture_is_frozen() -> None:
+    body = json.loads((PRACTICE_DIR / "error_cooldown_active.json").read_text())
+    assert body["status"] == 409
+    assert body["body"]["error"] == "cooldown_active"
+    assert body["body"]["next_eligible_at"]
 
 
 def test_fixtures_cover_null_and_non_null_trend() -> None:
@@ -113,7 +119,6 @@ def test_fixtures_cover_null_and_non_null_trend() -> None:
 
     assert body("recommend_rising")["trend_state"] == "rising"
     assert body("recommend_building_history")["trend_state"] is None
-    assert body("error_cooldown_active")["next_eligible_at"]
 
 
 _SHAPES = {
@@ -123,7 +128,7 @@ _SHAPES = {
 }
 
 
-@pytest.mark.parametrize("name", sorted(SCENARIOS))
+@pytest.mark.parametrize("name", sorted(set(SCENARIOS) | LEGACY_FIXTURES))
 def test_fixture_matches_app_mirror(name: str) -> None:
     body = json.loads((PRACTICE_DIR / f"{name}.json").read_text())["body"]
     if name in _SHAPES:

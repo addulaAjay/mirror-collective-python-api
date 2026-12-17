@@ -239,9 +239,10 @@ def test_replay_heals_a_missing_time_ordered_row(client, env):  # noqa: F811
         asyncio.run(table.delete_item(Key={"user_id": row["user_id"], "sk": row["sk"]}))
     assert _complete(client, rec).status_code == 200
     assert len(_rows(env, "cmt#")) == 1
-    # And the cooldown sees it again.
+    # And ranking sees it again: the recent-use penalty rotates the practice.
     r = _recommend(client, _snapshot(env), "overwhelm", key="k2")
-    assert r.json()["error"] == "cooldown_active"
+    assert r.status_code == 200, r.text
+    assert r.json()["practice"]["id"] != rec["practice"]["id"]
 
 
 def test_list_completions_is_bounded_by_window(monkeypatch: pytest.MonkeyPatch):
@@ -291,16 +292,20 @@ def test_history_window_and_short_recommendation_ttl() -> None:
     assert cfg.recommendation_ttl_days == 1
 
 
-def test_history_days_must_cover_longest_cooldown() -> None:
+def test_history_days_must_cover_recent_use_window() -> None:
     data = load_practice_config().model_dump()
-    data["history_days"] = 7  # 168h covers the 24h grief cooldown
+    data["history_days"] = 7  # == ranking.recent_use_days
     PracticeConfig.model_validate(data)
-    data["families"]["grief"]["cooldown_hours"] = 200
-    with pytest.raises(ValueError, match="longest cooldown"):
-        PracticeConfig.model_validate(data)
-    data["families"]["grief"]["cooldown_hours"] = 24
     data["history_days"] = 6  # < ranking.recent_use_days (7)
     with pytest.raises(ValueError, match="recent_use_days"):
+        PracticeConfig.model_validate(data)
+
+
+def test_family_cooldown_key_is_rejected() -> None:
+    # The cooldown was removed; a stale key in the YAML must fail at load.
+    data = load_practice_config().model_dump()
+    data["families"]["grief"]["cooldown_hours"] = 24
+    with pytest.raises(ValueError, match="cooldown_hours"):
         PracticeConfig.model_validate(data)
 
 

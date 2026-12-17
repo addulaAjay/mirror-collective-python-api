@@ -13,6 +13,7 @@ import pytest
 
 from src.app.services.patterns.practice_config import (
     BREATH_PRACTICES,
+    FamilyRow,
     load_practice_config,
 )
 from src.app.services.patterns.practice_selector import (
@@ -85,16 +86,11 @@ class TestConfig:
             }
         )
 
-    def test_cooldowns(self):
-        hours = {f: row.cooldown_hours for f, row in CFG.families.items()}
-        assert hours == {
-            "pressure": 12,
-            "overwhelm": 12,
-            "grief": 24,
-            "self_silencing": 12,
-            "agency": 12,
-            "transition": 18,
-        }
+    def test_families_have_no_cooldown(self):
+        # Practices are repeatable without limit (product 2026-12-17).
+        assert "cooldown_hours" not in FamilyRow.model_fields
+        for row in CFG.families.values():
+            assert not hasattr(row, "cooldown_hours")
 
     def test_time_of_day_is_disabled(self):
         assert CFG.ranking.time_of_day_enabled is False
@@ -189,33 +185,25 @@ def test_disallow_types_filter():
     assert result.practice.id == "name_and_need"
 
 
-def test_family_cooldown_blocks_with_next_eligible_at():
-    done = _done("step_across_bridge", "transition", hours_ago=5)
-    result = _select("transition", "rising", completions=[done])
-    assert result == Unavailable(
-        "cooldown_active", done.completed_at + timedelta(hours=18)
-    )
+@pytest.mark.parametrize("family", sorted(CFG.families))
+def test_just_completed_family_is_still_offered(family):
+    pool = CFG.pools[CFG.families[family].rising]
+    done = _done(pool[0], family, hours_ago=0)
+    result = _select(family, "rising", completions=[done])
+    assert isinstance(result, Selected)
 
 
-def test_cooldown_uses_last_completion_of_the_family():
-    older = _done("breath_4_6", "pressure", hours_ago=11)
-    newer = _done("reappraisal_alt_intent", "pressure", hours_ago=2)
-    result = _select("pressure", "rising", completions=[older, newer])
-    assert isinstance(result, Unavailable)
-    assert result.next_eligible_at == newer.completed_at + timedelta(hours=12)
+def test_many_recent_completions_never_block():
+    done = [_done("step_across_bridge", "transition", hours_ago=0) for _ in range(20)]
+    assert isinstance(_select("transition", "rising", completions=done), Selected)
 
 
-def test_cooldown_expires_exactly_at_boundary():
-    done = _done("heart_hand_breath", "grief", hours_ago=24)
-    assert isinstance(_select("grief", "rising", completions=[done]), Selected)
-
-
-def test_other_family_completion_does_not_cool_down():
+def test_other_family_completion_does_not_affect_selection():
     done = _done("reappraisal_self_compassion", "self_silencing", hours_ago=1)
     assert isinstance(_select("grief", "rising", completions=[done]), Selected)
 
 
-def test_no_eligible_takes_precedence_over_cooldown():
+def test_no_eligible_practice_with_recent_completion():
     prefs = SafetyPrefs(no_breathwork=True, disallow_types=frozenset({"cognitive"}))
     done = _done("key_door_list", "agency", hours_ago=1)
     result = _select("agency", None, prefs=prefs, completions=[done])
@@ -252,7 +240,15 @@ def test_votes_from_any_family_count_for_the_practice():
     assert rank_score(CFG, "reappraisal_self_compassion", [done], NOW) > 0
 
 
-def test_ranking_reorders_pool_after_cooldown():
+def test_immediate_repeat_rotates_to_next_practice():
+    # Just used → recent-use penalty sinks breath_box_4 below name_and_need.
+    done = _done("breath_box_4", "overwhelm", hours_ago=0)
+    result = _select("overwhelm", "rising", completions=[done])
+    assert isinstance(result, Selected)
+    assert result.practice.id == "name_and_need"
+
+
+def test_ranking_reorders_pool_after_recent_use():
     # Recently used + not helpful sinks breath_box_4 below name_and_need.
     done = _done("breath_box_4", "overwhelm", hours_ago=13, helpful=False)
     result = _select("overwhelm", "rising", completions=[done])

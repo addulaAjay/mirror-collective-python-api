@@ -339,7 +339,7 @@ class TestRecommend:
     def test_replay_returns_original_and_stores_once(self, client, env):
         snap = _seed(env, "section6_rising_high")
         first = _recommend(client, snap, "overwhelm")
-        _complete(client, first.json())  # family now on cooldown
+        _complete(client, first.json())  # a fresh key would rotate practice
         env["clock"].now += timedelta(minutes=5)
         second = _recommend(client, snap, "overwhelm")
         assert second.status_code == 200
@@ -380,26 +380,38 @@ class TestRecommend:
             "message": r.json()["message"],
         }
 
-    def test_cooldown_active_after_completion(self, client, env):
+    def test_practice_repeatable_right_after_completion(self, client, env):
         snap = _seed(env, "six_families")
-        rec = _recommend(client, snap, "transition", key="k1").json()
-        done = _complete(client, rec).json()
-        r = _recommend(client, snap, "transition", key="k2")
-        assert r.status_code == 409
-        body = r.json()
-        assert body["error"] == "cooldown_active"
-        assert body["next_eligible_at"] == "2026-09-29T06:00:02Z"  # +18h
-        assert done["completed_at"] == "2026-09-28T12:00:02Z"
-        assert r.headers["Retry-After"] == str(18 * 3600)
+        for i in range(4):
+            r = _recommend(client, _snapshot(env), "transition", key=f"k{i}")
+            assert r.status_code == 200, r.text
+            assert "error" not in r.json()
+            done = _complete(client, r.json(), event_id=f"evt-{i}")
+            assert done.status_code == 200, done.text
+        # Every completion is still recorded.
+        assert len(_rows(env, "cmp#")) == 4
+        assert len(_rows(env, "cmt#")) == 4
         # Other families stay available.
-        other = _recommend(client, snap, "pressure", key="k3")
+        other = _recommend(client, snap, "pressure", key="k-other")
         assert other.status_code == 200
 
-    def test_cooldown_ends_and_ranking_applies(self, client, env):
+    def test_same_practice_can_be_completed_again(self, client, env):
+        snap = _seed(env, "section6_rising_high")
+        rec = _recommend(client, snap, "overwhelm", key="k1").json()
+        assert _complete(client, rec).status_code == 200
+        again = _recommend(client, _snapshot(env), "overwhelm", key="k2").json()
+        assert _complete(client, again, event_id="evt-2").status_code == 200
+        third = _recommend(client, _snapshot(env), "overwhelm", key="k3").json()
+        assert _complete(client, third, event_id="evt-3").status_code == 200
+        ids = [rec["practice"]["id"], again["practice"]["id"], third["practice"]["id"]]
+        # Ranking rotates through the pool on immediate repeats.
+        assert len(set(ids)) > 1
+        assert len(_rows(env, "cmp#")) == 3
+
+    def test_ranking_applies_immediately(self, client, env):
         snap = _seed(env, "section6_rising_high")
         rec = _recommend(client, snap, "overwhelm", key="k1").json()
         _complete(client, rec, helpful=False)
-        env["clock"].now += timedelta(hours=12)
         r = _recommend(client, _snapshot(env), "overwhelm", key="k2")
         assert r.status_code == 200, r.text
         # breath_box_4: recent use −1 and a not-helpful vote → ranks last.
@@ -523,12 +535,12 @@ class TestFeedback:
         (row,) = _rows(env, "cmp#")
         assert row.get("helpful") is vote
 
-    def test_does_not_extend_cooldown_or_add_completion(self, client, env):
+    def test_does_not_add_completion_or_block_recommend(self, client, env):
         done = self._done(client, env)
         env["clock"].now += timedelta(hours=6)
         _feedback(client, done["completion_id"], True)
         r = _recommend(client, _snapshot(env), "overwhelm", key="k2")
-        assert r.json()["next_eligible_at"] == "2026-09-29T00:00:02Z"  # +12h
+        assert r.status_code == 200, r.text
         assert len(_rows(env, "cmp#")) == 1
 
     def test_unknown_completion(self, client, env):

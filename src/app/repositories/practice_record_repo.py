@@ -6,7 +6,7 @@ request with the same idempotency key records nothing new.
 
 Every read is strongly consistent (``ConsistentRead=True``): the service
 depends on read-after-write (replay after a lost conditional put, done right
-after recommend, feedback right after done, cooldown right after a
+after recommend, feedback right after done, ranking right after a
 completion), which eventually consistent reads can miss.
 """
 
@@ -136,7 +136,7 @@ class PracticeRecordRepo(_RepoBase):
         self, user_id: str, *, since: datetime, until: datetime
     ) -> List[Completion]:
         """Accepted completions with ``since <= completed_at``, read from the
-        time-ordered ``cmt#`` rows (cooldown + ranking input). Bounded by
+        time-ordered ``cmt#`` rows (ranking input). Bounded by
         ``since`` so the read does not grow with the user's whole history."""
         items: List[Dict[str, Any]] = []
         low = CMT_PREFIX + sortable_ts(since)

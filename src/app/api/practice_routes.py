@@ -9,10 +9,12 @@ Routes (mounted at ``/api``):
 Bodies are bare JSON (no ``{success, data}`` envelope): the app reads them at
 the top level (src/features/reflection-room/v11/client.ts). Typed failures
 are ``{error, message, next_eligible_at}`` with ``error`` one of
-``stale_snapshot``, ``cooldown_active``, ``no_eligible_practice`` (the codes
+``stale_snapshot``, ``no_eligible_practice`` (the codes
 the app branches on) or another stable snake_case code. ``write_in_progress``
 (409, Retry-After: 1) means a concurrent request with the same idempotency key
 is mid-write: retry with the same key; the action is not lost.
+``cooldown_active`` is no longer raised (practices are repeatable without
+limit) but stays in the app's known codes for older builds.
 
 Practice fixtures shared with the app mock: contracts/rr-1.1/fixtures/practice.
 
@@ -235,9 +237,10 @@ def _emit_vote(
     description=(
         "Handoff V1.1 §11, §13. Requires an Idempotency-Key header. 409 "
         "stale_snapshot when snapshot_id is not the user's current snapshot; "
-        "409 cooldown_active (+next_eligible_at) or no_eligible_practice when "
-        "no practice can be offered. A replay with the same key returns the "
-        "original recommendation."
+        "409 no_eligible_practice when the user's safety settings leave no "
+        "practice in the family's pool. There is no cooldown: practices are "
+        "repeatable. A replay with the same key returns the original "
+        "recommendation."
     ),
 )
 async def recommend_practice(
@@ -352,7 +355,7 @@ async def _apply_feedback(
     summary="Set or clear the helpful vote on an owned completion (rr-1.1)",
     description=(
         "Handoff V1.1 §13. helpful true|false|null replaces the previous vote "
-        "for ranking. Does not create a completion or extend the cooldown."
+        "for ranking. Does not create a completion or change completed_at."
     ),
 )
 async def set_feedback(
